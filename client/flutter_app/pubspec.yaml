@@ -1,7 +1,7 @@
 name: flutter_app
 description: "Federative HAR Android MVP client with C99 FFI on-device learning."
 publish_to: 'none'
-version: 1.0.0+1
+version: 0.1.0-dev+2
 
 environment:
   sdk: ^3.14.0
@@ -19,6 +19,8 @@ dependencies:
   shared_preferences: ^2.3.2
   file_picker: ^8.1.4
   archive: ^3.6.1
+  package_info_plus: ^9.0.1
+  dynamic_color: ^2.1.0
 
 dev_dependencies:
   flutter_test:

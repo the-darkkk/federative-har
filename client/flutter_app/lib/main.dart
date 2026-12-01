@@ -1,9 +1,11 @@
+import 'package:dynamic_color/dynamic_color.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:flutter_app/core/native_har_bridge.dart';
 import 'package:flutter_app/screens/logs_server_screen.dart';
 import 'package:flutter_app/screens/monitor_screen.dart';
 import 'package:flutter_app/screens/train_screen.dart';
+import 'package:flutter_app/services/app_version.dart';
 import 'package:flutter_app/services/comm_logger.dart';
 import 'package:flutter_app/services/dataset_manager.dart';
 import 'package:flutter_app/services/fl_api_client.dart';
@@ -15,42 +17,64 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final themeController = ThemeController();
   await themeController.load();
-  runApp(FederativeHarApp(themeController: themeController));
+  final appVersion = await AppVersion.load();
+  runApp(
+    FederativeHarApp(themeController: themeController, appVersion: appVersion),
+  );
 }
 
 class FederativeHarApp extends StatelessWidget {
+  static const Color seedColor = Color(0xFF3F51B5);
+
   final ThemeController themeController;
+  final AppVersion appVersion;
 
-  const FederativeHarApp({super.key, required this.themeController});
+  const FederativeHarApp({
+    super.key,
+    required this.themeController,
+    required this.appVersion,
+  });
 
-  static ThemeData _buildTheme(Brightness brightness) => ThemeData(
-        useMaterial3: true,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: Colors.teal,
-          brightness: brightness,
-        ),
-      );
+  /// Uses the Material You (Monet) scheme on Android 12+, otherwise a seed
+  /// scheme (Android 10-11 have no dynamic palette).
+  static ThemeData _buildTheme(ColorScheme? dynamicScheme, Brightness brightness) {
+    final scheme = dynamicScheme?.harmonized() ??
+        ColorScheme.fromSeed(seedColor: seedColor, brightness: brightness);
+    return ThemeData(useMaterial3: true, colorScheme: scheme);
+  }
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: themeController,
-      builder: (context, _) => MaterialApp(
-        title: 'Federative HAR',
-        debugShowCheckedModeBanner: false,
-        theme: _buildTheme(Brightness.light),
-        darkTheme: _buildTheme(Brightness.dark),
-        themeMode: themeController.mode,
-        home: HomeShell(themeController: themeController),
-      ),
+    return DynamicColorBuilder(
+      builder: (ColorScheme? lightDynamic, ColorScheme? darkDynamic) {
+        return ListenableBuilder(
+          listenable: themeController,
+          builder: (context, _) => MaterialApp(
+            title: 'Federative HAR',
+            debugShowCheckedModeBanner: false,
+            theme: _buildTheme(lightDynamic, Brightness.light),
+            darkTheme: _buildTheme(darkDynamic, Brightness.dark),
+            themeMode: themeController.mode,
+            home: HomeShell(
+              themeController: themeController,
+              appVersion: appVersion,
+            ),
+          ),
+        );
+      },
     );
   }
 }
 
 class HomeShell extends StatefulWidget {
   final ThemeController themeController;
+  final AppVersion appVersion;
 
-  const HomeShell({super.key, required this.themeController});
+  const HomeShell({
+    super.key,
+    required this.themeController,
+    required this.appVersion,
+  });
 
   @override
   State<HomeShell> createState() => _HomeShellState();
@@ -73,6 +97,7 @@ class _HomeShellState extends State<HomeShell> {
   void initState() {
     super.initState();
     _logger = CommLogger();
+    _logger.log('Federative HAR ${widget.appVersion.label} starting');
     _bootstrap();
   }
 
@@ -154,6 +179,7 @@ class _HomeShellState extends State<HomeShell> {
         apiClient: _apiClient,
         logger: _logger,
         themeController: widget.themeController,
+        appVersion: widget.appVersion,
       ),
     ];
 

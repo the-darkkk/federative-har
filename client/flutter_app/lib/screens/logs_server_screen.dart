@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import 'package:flutter_app/services/app_version.dart';
 import 'package:flutter_app/services/comm_logger.dart';
 import 'package:flutter_app/services/fl_api_client.dart';
 import 'package:flutter_app/services/model_manager.dart';
@@ -11,6 +12,7 @@ class LogsServerScreen extends StatefulWidget {
   final FlApiClient apiClient;
   final CommLogger logger;
   final ThemeController themeController;
+  final AppVersion appVersion;
 
   const LogsServerScreen({
     super.key,
@@ -18,6 +20,7 @@ class LogsServerScreen extends StatefulWidget {
     required this.apiClient,
     required this.logger,
     required this.themeController,
+    required this.appVersion,
   });
 
   @override
@@ -245,6 +248,14 @@ class _LogsServerScreenState extends State<LogsServerScreen> {
                   );
                 },
               ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            widget.appVersion.label,
+            textAlign: TextAlign.center,
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
             ),
           ),
         ],

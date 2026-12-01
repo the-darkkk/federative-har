@@ -5,6 +5,13 @@ data/processed/
 # Core build directory
 core/build/
 
+# CMake build output (e.g. VS Code CMake Tools configuring at repo root)
+/build/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+compile_commands.json
+
 # Dataset artifacts & binary formats
 *.npz
 *.bin

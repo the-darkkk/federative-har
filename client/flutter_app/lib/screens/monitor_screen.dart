@@ -280,6 +280,40 @@ class _MonitorScreenState extends State<MonitorScreen> {
                         ),
                       ],
                     ),
+                    const SizedBox(height: 8),
+                    const Divider(height: 1),
+                    const SizedBox(height: 4),
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.directions_walk,
+                          size: 20,
+                          color: theme.colorScheme.primary,
+                        ),
+                        const SizedBox(width: 8),
+                        Text('Steps', style: theme.textTheme.titleSmall),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            '${sensor.stepCount}',
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleLarge?.copyWith(
+                              fontWeight: FontWeight.w700,
+                              color: theme.colorScheme.primary,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          onPressed: sensor.resetSteps,
+                          tooltip: 'Reset steps',
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(Icons.restart_alt),
+                        ),
+                      ],
+                    ),
                   ],
                 ),
               ),

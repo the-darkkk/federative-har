@@ -8,6 +8,7 @@ import 'package:sensors_plus/sensors_plus.dart';
 import 'package:flutter_app/core/native_har_bridge.dart';
 import 'package:flutter_app/services/comm_logger.dart';
 import 'package:flutter_app/services/model_manager.dart';
+import 'package:flutter_app/services/step_counter.dart';
 
 class SensorService extends ChangeNotifier {
   static const int windowSize = HarConstants.inDim; // 128
@@ -19,6 +20,7 @@ class SensorService extends ChangeNotifier {
 
   final ListQueue<List<double>> _ringBuffer = ListQueue<List<double>>(windowSize + 4);
   final List<Float32List> _capturedFeatureWindows = [];
+  final StepCounter _stepCounter = StepCounter();
 
   StreamSubscription<AccelerometerEvent>? _sub;
   bool _isStreaming = false;
@@ -55,6 +57,7 @@ class SensorService extends ChangeNotifier {
           : 'Buffering...';
   double get confidence => (_predictedIndex >= 0) ? _probabilities[_predictedIndex] : 0.0;
   List<double> get probabilities => List<double>.unmodifiable(_probabilities);
+  int get stepCount => _stepCounter.stepCount;
   List<Float32List> get capturedFeatureWindows =>
       List<Float32List>.unmodifiable(_capturedFeatureWindows);
 
@@ -90,6 +93,11 @@ class SensorService extends ChangeNotifier {
     notifyListeners();
   }
 
+  void resetSteps() {
+    _stepCounter.reset();
+    notifyListeners();
+  }
+
   void clearCapturedWindows() {
     _capturedFeatureWindows.clear();
     notifyListeners();
@@ -101,6 +109,7 @@ class SensorService extends ChangeNotifier {
     _z = event.z;
     _magnitudeG =
         sqrt(_x * _x + _y * _y + _z * _z) / HarConstants.gravityMs2;
+    _stepCounter.addSample(_magnitudeG, _predictedIndex, event.timestamp);
 
     if (_ringBuffer.length >= windowSize) {
       _ringBuffer.removeFirst();

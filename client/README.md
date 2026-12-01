@@ -1,2 +1,193 @@
-android - android client app (supports both live learning on actual sensor data and learning on a dataset)
-dummy - client emulator in python for desktop (supports only dataset mode)
+# Clients (`client/`)
+
+Two federated learning clients talk to the FastAPI server (`server/`, port `8000`):
+
+| Client | Platform | Data sources |
+|---|---|---|
+| [`dummy/`](dummy/) | Desktop Python | `.npz` shards only |
+| [`flutter_app/`](flutter_app/) | Android (ARM64) | `.npz` shards and live 50 Hz accelerometer |
+
+Both clients compile the same C99 source, [`core/federative_har.c`](../core/federative_har.c) (MLP `128 -> 64 -> 6`, 8646 `float32` weights). Prediction, training (`fh_train_batch`) and preprocessing (`fh_preprocess_window`) therefore run the same math on a PC and on a phone, so the server can average weights from either client.
+
+- The dummy client loads `core/build/federative_har.dll` / `libfederative_har.so` with `ctypes`.
+- The Flutter app compiles `core/federative_har.c` into `libfederative_har.so` with the NDK through [`flutter_app/native/CMakeLists.txt`](flutter_app/native/CMakeLists.txt), and calls it with `dart:ffi`.
+
+One federated round runs like this:
+
+1. The client downloads the latest global weights: `GET /api/v1/model/latest` and `GET /api/v1/model/latest/weights`.
+2. It trains locally.
+3. It submits the new weights: `POST /api/v1/model/submit`.
+
+The server runs FedAvg once `MIN_CLIENTS` submissions arrive (default `3`), or when `ROUND_TIMEOUT_SEC` runs out (default `30`). See [`server/README.md`](../server/README.md).
+
+## Dataset format
+
+Both clients read the same NumPy `.npz` files:
+
+- `X`: `float32 [N, 128]`. One row is one 2.56 s window at 50 Hz, stored as the acceleration magnitude `a_mag` (already preprocessed).
+- `y`: `int32 [N]` (`int64` is also accepted). The class labels are:
+  - `0` Downstairs
+  - `1` Upstairs
+  - `2` Walking
+  - `3` Jogging
+  - `4` Sitting
+  - `5` Standing
+
+To generate the shards, run `python data/prepare_dataset.py` (see [`data/README.md`](../data/README.md)). It writes these files:
+
+```
+data/processed/iid/client_{0..9}.npz
+data/processed/non_iid/client_{0..9}.npz
+data/processed/global_test.npz
+data/processed/centralized_train.npz
+```
+
+## Start the server
+
+Run these commands from the repo root:
+
+```bash
+pip install -r requirements.txt
+uvicorn server.main:app --host 0.0.0.0 --port 8000
+```
+
+Use `--host 0.0.0.0` so that phones on the same network can reach the server. Interactive API docs are at `http://localhost:8000/docs`.
+
+---
+
+## `client/dummy`: Python reference client
+
+### Prerequisites
+
+- Python 3.10+ with `numpy` and `httpx` (both are in the root `requirements.txt`).
+- `gcc` on `PATH` (on Windows, MinGW-w64). On its first run the client builds the core library with `core/build.py` if `core/build/` has no library yet. You can also build it yourself:
+
+  ```bash
+  python core/build.py
+  ```
+
+### Configuration
+
+The defaults are constants at the top of [`dummy/dummy_client.py`](dummy/dummy_client.py), and each one has a command-line flag:
+
+| Constant | Default | Flag |
+|---|---|---|
+| `SERVER_URL` | `http://127.0.0.1:8000` | `--server` |
+| `DATASET_PATH` | `data/processed/non_iid/client_0.npz` | `--dataset` |
+| `CLIENT_ID` | `dummy_client_0` | `--client-id` |
+| `LOCAL_EPOCHS` | `5` | `--epochs` |
+| `BATCH_SIZE` | `32` | `--batch-size` |
+| `LEARNING_RATE` | `0.05` | `--lr` |
+| `ROUNDS` | `1` | `--rounds` |
+
+### Run a single client
+
+Run from the repo root:
+
+```bash
+python client/dummy/dummy_client.py --dataset data/processed/non_iid/client_0.npz --client-id dummy_client_0
+```
+
+With the default `MIN_CLIENTS=3`, one client on its own aggregates only after `ROUND_TIMEOUT_SEC` runs out.
+
+### Run several clients (one full round)
+
+In Bash:
+
+```bash
+for i in 0 1 2; do
+  python client/dummy/dummy_client.py \
+    --dataset data/processed/non_iid/client_$i.npz \
+    --client-id dummy_client_$i --rounds 3 &
+done
+wait
+```
+
+In PowerShell:
+
+```powershell
+0..2 | ForEach-Object {
+  Start-Process python -ArgumentList "client/dummy/dummy_client.py --dataset data/processed/non_iid/client_$_.npz --client-id dummy_client_$_ --rounds 3"
+}
+```
+
+With `--rounds N > 1`, each client waits for the server to aggregate before it starts the next round. To check the results:
+
+- `GET /api/v1/model/latest` shows `version`, `participants_count` and `val_accuracy`.
+- `GET /api/v1/telemetry` shows the metrics of each submission.
+
+---
+
+## `client/flutter_app`: Android client
+
+The app has three tabs:
+
+- **Monitor** shows inference on live sensor data or on a chosen `.npz` window, a step counter, and a match/mismatch check against the ground truth during dataset playback.
+- **Train MVP** trains on the device, using a `.npz` shard or captured live windows, and then submits the weights.
+- **Logs & Server** holds the server URL, the theme switch and the communication log.
+
+### Prerequisites
+
+- Flutter SDK (Dart `^3.14`).
+- Android SDK with `compileSdk 36` and `targetSdk 36`. The minimum device version is `minSdk 29` (Android 10).
+- Android NDK and CMake `3.10.2+`. Install both from Android Studio: SDK Manager > SDK Tools > *NDK (Side by side)* and *CMake*. The NDK version comes from `flutter.ndkVersion`.
+- An ARM64 Android phone with USB debugging enabled, or another way to copy an APK onto it.
+
+Check the toolchain:
+
+```bash
+flutter doctor
+```
+
+### Build
+
+```bash
+cd client/flutter_app
+flutter pub get
+flutter build apk --debug --target-platform android-arm64
+```
+
+The build writes the APK to:
+
+```
+client/flutter_app/build/app/outputs/flutter-apk/app-debug.apk
+```
+
+To install it over USB:
+
+```bash
+adb install -r build/app/outputs/flutter-apk/app-debug.apk
+```
+
+Or run it on the device straight from the source: `flutter run`.
+
+### Load `.npz` shards onto the phone
+
+1. Copy the shards to the phone's Downloads folder, either over USB with `adb` as shown below or by any other file transfer (cable, cloud drive, messenger):
+
+   ```bash
+   adb push data/processed/non_iid/client_0.npz /sdcard/Download/
+   adb push data/processed/global_test.npz /sdcard/Download/
+   ```
+
+2. In the app, tap **Import .npz**. The button is on the **Train MVP** tab, and on the **Monitor** tab under **Dataset (.npz)**. Then pick one or more files.
+3. The app checks each file's shape and copies it into its own storage (`<app documents>/datasets/`). Imported shards show up in both tabs' dataset menus.
+
+### Connect to the local server over Wi-Fi
+
+1. Put the PC and the phone on the same Wi-Fi network.
+2. Start the server with `--host 0.0.0.0` (see [Start the server](#start-the-server)).
+3. Find the PC's LAN IP. On Windows, run `ipconfig` and look for the IPv4 address. On Linux or macOS, run `ip addr` or `ifconfig`.
+4. Allow inbound TCP `8000` through the PC firewall. On Windows, run this in an admin PowerShell:
+
+   ```powershell
+   New-NetFirewallRule -DisplayName "federative-har 8000" -Direction Inbound -Protocol TCP -LocalPort 8000 -Action Allow
+   ```
+
+5. In the app, open **Logs & Server**, enter `http://<PC-IP>:8000` and tap **Connect & Sync**. The model chip should change to the server version.
+
+The app allows plain HTTP (`usesCleartextTraffic="true"`), so no TLS setup is needed on the LAN. To check that the phone can reach the server, open `http://<PC-IP>:8000/docs` in the phone's browser.
+
+### Mixed rounds
+
+Phones and dummy clients can take part in the same round. For example, start two dummy clients and press **Train & Submit Weights** on the phone, so that `MIN_CLIENTS=3` is reached.

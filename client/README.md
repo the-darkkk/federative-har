@@ -188,6 +188,23 @@ Or run it on the device straight from the source: `flutter run`.
 
 The app allows plain HTTP (`usesCleartextTraffic="true"`), so no TLS setup is needed on the LAN. To check that the phone can reach the server, open `http://<PC-IP>:8000/docs` in the phone's browser.
 
+### Live sensor fine-tuning
+
+On **Train MVP**, select **Live Sensor**, pick an activity and tap **Record 20 Windows** while you do that activity. Recording takes about 15 s and stops by itself.
+
+You need recordings of at least 2 different activities before **Train & Submit Weights** is enabled. Training on a single class makes the model forget the others.
+
+- Each class keeps its 30 newest windows.
+- **Clear Buffer** empties all classes.
+- Switching the source applies a preset, and you can still change both values afterwards:
+
+| Source | Epochs | Learning rate |
+|---|---|---|
+| Dataset | 5 | 0.05 |
+| Live | 2 | 0.005 |
+
+The live preset is gentler, so the model adapts to you without losing the global model's knowledge.
+
 ### Mixed rounds
 
 Phones and dummy clients can take part in the same round. For example, start two dummy clients and press **Train & Submit Weights** on the phone, so that `MIN_CLIENTS=3` is reached.

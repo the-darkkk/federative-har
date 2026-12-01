@@ -7,6 +7,7 @@ import 'package:flutter_app/core/native_har_bridge.dart';
 import 'package:flutter_app/services/comm_logger.dart';
 import 'package:flutter_app/services/dataset_manager.dart';
 import 'package:flutter_app/services/fl_api_client.dart';
+import 'package:flutter_app/services/live_replay_buffer.dart';
 import 'package:flutter_app/services/model_manager.dart';
 import 'package:flutter_app/services/sensor_service.dart';
 
@@ -34,7 +35,15 @@ class TrainScreen extends StatefulWidget {
 
 class _TrainScreenState extends State<TrainScreen> {
   _TrainingSource _source = _TrainingSource.datasetNpz;
-  int _epochs = 5;
+  // Presets: full-shard training vs gentle on-device fine-tuning.
+  static const int _datasetEpochs = 5;
+  static const double _datasetLr = 0.05;
+  static const int _liveEpochs = 2;
+  static const double _liveLr = 0.005;
+  static const List<double> _lrOptions = [0.001, 0.005, 0.01, 0.02, 0.05];
+
+  int _epochs = _datasetEpochs;
+  double _learningRate = _datasetLr;
   int _liveLabelIndex = 2; // Walking default
   bool _isTraining = false;
 
@@ -61,6 +70,189 @@ class _TrainScreenState extends State<TrainScreen> {
     return (flatX: npz.flatX, labels: npz.labels, inputMode: 'dataset');
   }
 
+  void _setSource(_TrainingSource source) {
+    if (source == _source) return;
+    setState(() {
+      _source = source;
+      if (source == _TrainingSource.liveSensor) {
+        _epochs = _liveEpochs;
+        _learningRate = _liveLr;
+      } else {
+        _epochs = _datasetEpochs;
+        _learningRate = _datasetLr;
+      }
+    });
+  }
+
+  void _toggleRecording() {
+    final sensor = widget.sensorService;
+    if (sensor.isRecording) {
+      sensor.stopRecording();
+    } else {
+      sensor.startRecording(_liveLabelIndex);
+    }
+  }
+
+  List<Widget> _buildLiveSection(ThemeData theme, LiveReplayBuffer replay) {
+    final sensor = widget.sensorService;
+    final recording = sensor.isRecording;
+    final target = recording
+        ? sensor.recordingTarget
+        : SensorService.defaultRecordingTarget;
+    final activity = recording ? sensor.recordingLabel : _liveLabelIndex;
+    return [
+      Text(
+        'Record labeled 50 Hz windows for several activities. Training uses '
+        'all recorded classes together (up to ${LiveReplayBuffer.maxPerClass} '
+        'windows each).',
+        style: theme.textTheme.bodySmall?.copyWith(
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
+      ),
+      const SizedBox(height: 12),
+      DropdownButtonFormField<int>(
+        key: ValueKey(activity),
+        initialValue: activity,
+        isExpanded: true,
+        decoration: const InputDecoration(
+          labelText: 'Activity',
+          border: OutlineInputBorder(),
+          isDense: true,
+        ),
+        items: List.generate(
+          HarConstants.outDim,
+          (i) => DropdownMenuItem(
+            value: i,
+            child: Text(HarConstants.classNames[i]),
+          ),
+        ),
+        onChanged: _isTraining || recording
+            ? null
+            : (val) {
+                if (val != null) setState(() => _liveLabelIndex = val);
+              },
+      ),
+      const SizedBox(height: 10),
+      SizedBox(
+        width: double.infinity,
+        child: FilledButton.tonalIcon(
+          onPressed: _isTraining ? null : _toggleRecording,
+          icon: Icon(recording ? Icons.stop : Icons.fiber_manual_record),
+          label: Text(
+            recording
+                ? 'Stop Recording (${sensor.recordedInSession} / $target)'
+                : 'Record $target Windows',
+          ),
+        ),
+      ),
+      if (recording) ...[
+        const SizedBox(height: 8),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(4),
+          child: LinearProgressIndicator(
+            value: sensor.recordedInSession / target,
+            minHeight: 6,
+          ),
+        ),
+      ],
+      const SizedBox(height: 12),
+      Row(
+        children: [
+          Expanded(
+            child: Text(
+              'Replay buffer: ${replay.totalWindows} windows, '
+              '${replay.populatedClassCount} classes',
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          TextButton.icon(
+            onPressed: _isTraining || recording || replay.totalWindows == 0
+                ? null
+                : replay.clearAll,
+            icon: const Icon(Icons.delete_sweep_outlined, size: 18),
+            label: const Text('Clear Buffer'),
+          ),
+        ],
+      ),
+      const SizedBox(height: 6),
+      Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: List.generate(HarConstants.outDim, (i) {
+          final count = replay.countForClass(i);
+          final populated = count > 0;
+          return Chip(
+            visualDensity: VisualDensity.compact,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            backgroundColor:
+                populated ? theme.colorScheme.primaryContainer : null,
+            side: populated ? BorderSide.none : null,
+            label: Text(
+              '${HarConstants.classNames[i]}: $count',
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: populated
+                    ? theme.colorScheme.onPrimaryContainer
+                    : theme.colorScheme.onSurfaceVariant,
+                fontWeight: populated ? FontWeight.w600 : FontWeight.normal,
+              ),
+            ),
+          );
+        }),
+      ),
+    ];
+  }
+
+  List<Widget> _buildHyperparameters(ThemeData theme) {
+    final labelStyle = theme.textTheme.bodyMedium?.copyWith(
+      fontWeight: FontWeight.w600,
+    );
+    return [
+      Row(
+        children: [
+          SizedBox(
+            width: 88,
+            child: Text('Epochs: $_epochs', style: labelStyle),
+          ),
+          Expanded(
+            child: Slider(
+              value: _epochs.toDouble(),
+              min: 1,
+              max: 15,
+              divisions: 14,
+              label: '$_epochs',
+              onChanged: _isTraining
+                  ? null
+                  : (v) => setState(() => _epochs = v.round()),
+            ),
+          ),
+        ],
+      ),
+      const SizedBox(height: 4),
+      Text('Learning Rate', style: labelStyle),
+      const SizedBox(height: 6),
+      Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: _lrOptions
+            .map(
+              (lr) => ChoiceChip(
+                label: Text('$lr'),
+                selected: _learningRate == lr,
+                visualDensity: VisualDensity.compact,
+                onSelected: _isTraining
+                    ? null
+                    : (_) => setState(() => _learningRate = lr),
+              ),
+            )
+            .toList(),
+      ),
+      const SizedBox(height: 8),
+    ];
+  }
+
   Future<void> _importNpz() async {
     final count = await widget.datasetManager.importNpzFiles();
     if (!mounted) return;
@@ -85,6 +277,7 @@ class _TrainScreenState extends State<TrainScreen> {
       final prepared = await _prepareTrainingData();
       final sampleCount = prepared.labels.length;
       final epochs = _epochs;
+      final learningRate = _learningRate;
       final seed = widget.modelManager.clientId.hashCode ^ baseVersion;
 
       final params = TrainTaskParams(
@@ -97,12 +290,12 @@ class _TrainScreenState extends State<TrainScreen> {
         outDim: HarConstants.outDim,
         epochs: epochs,
         batchSize: 32,
-        learningRate: 0.05,
+        learningRate: learningRate,
         seed: seed,
       );
 
       widget.logger.log(
-        'Starting on-device training: $sampleCount windows (${prepared.inputMode}), $epochs epochs...',
+        'Starting on-device training: $sampleCount windows (${prepared.inputMode}), $epochs epochs, lr=$learningRate',
       );
 
       final result = await _runTrainingInBackground(params);
@@ -160,9 +353,9 @@ class _TrainScreenState extends State<TrainScreen> {
         final datasets = widget.datasetManager.availableDatasets;
         final selected = widget.datasetManager.selectedDataset;
         final replay = widget.sensorService.replayBuffer;
-        final capturedCount = replay.totalWindows;
 
         final canTrain = !_isTraining &&
+            !widget.sensorService.isRecording &&
             widget.modelManager.weights != null &&
             ((_source == _TrainingSource.datasetNpz && selected != null) ||
                 (_source == _TrainingSource.liveSensor && replay.canTrain));
@@ -201,8 +394,7 @@ class _TrainScreenState extends State<TrainScreen> {
                         selected: {_source},
                         onSelectionChanged: _isTraining
                             ? null
-                            : (selection) =>
-                                setState(() => _source = selection.first),
+                            : (selection) => _setSource(selection.first),
                       ),
                     ),
                     const SizedBox(height: 14),
@@ -286,79 +478,32 @@ class _TrainScreenState extends State<TrainScreen> {
                           ],
                         ),
                       ],
-                    ] else ...[
-                      Text(
-                        'Captures live 50 Hz accelerometer windows from this phone and tags them with the selected activity below.',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                      const SizedBox(height: 10),
+                    ] else
+                      ..._buildLiveSection(theme, replay),
+                    const SizedBox(height: 16),
+                    ..._buildHyperparameters(theme),
+                    if (_source == _TrainingSource.liveSensor &&
+                        !replay.canTrain) ...[
+                      const SizedBox(height: 4),
                       Row(
                         children: [
-                          Text(
-                            'Replay buffer: $capturedCount windows',
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              fontWeight: FontWeight.w600,
-                            ),
+                          Icon(
+                            Icons.info_outline,
+                            size: 16,
+                            color: theme.colorScheme.error,
                           ),
-                          const Spacer(),
-                          TextButton.icon(
-                            onPressed: _isTraining || capturedCount == 0
-                                ? null
-                                : replay.clearAll,
-                            icon: const Icon(Icons.clear, size: 18),
-                            label: const Text('Clear'),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              'Record at least 2 different activities to prevent catastrophic forgetting.',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: theme.colorScheme.error,
+                              ),
+                            ),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 8),
-                      DropdownButtonFormField<int>(
-                        initialValue: _liveLabelIndex,
-                        decoration: const InputDecoration(
-                          labelText: 'Activity Label',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                        items: List.generate(
-                          HarConstants.outDim,
-                          (i) => DropdownMenuItem(
-                            value: i,
-                            child: Text(HarConstants.classNames[i]),
-                          ),
-                        ),
-                        onChanged: _isTraining
-                            ? null
-                            : (val) {
-                                if (val != null) {
-                                  setState(() => _liveLabelIndex = val);
-                                }
-                              },
-                      ),
                     ],
-                    const SizedBox(height: 16),
-                    Row(
-                      children: [
-                        Text(
-                          'Epochs: $_epochs',
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        Expanded(
-                          child: Slider(
-                            value: _epochs.toDouble(),
-                            min: 1,
-                            max: 20,
-                            divisions: 19,
-                            label: '$_epochs',
-                            onChanged: _isTraining
-                                ? null
-                                : (v) => setState(() => _epochs = v.round()),
-                          ),
-                        ),
-                      ],
-                    ),
                     const SizedBox(height: 8),
                     SizedBox(
                       width: double.infinity,

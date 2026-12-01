@@ -177,6 +177,7 @@ class _HomeShellState extends State<HomeShell> {
         logger: _logger,
       ),
       TrainScreen(
+        active: _selectedIndex == 1,
         roundTracker: _roundTracker,
         modelManager: _modelManager,
         datasetManager: _datasetManager,

@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:flutter_app/core/native_har_bridge.dart';
@@ -22,6 +24,9 @@ class TrainScreen extends StatefulWidget {
   final CommLogger logger;
   final RoundStatusTracker roundTracker;
 
+  /// False while another tab is shown; cancels a pending countdown.
+  final bool active;
+
   const TrainScreen({
     super.key,
     required this.modelManager,
@@ -30,6 +35,7 @@ class TrainScreen extends StatefulWidget {
     required this.apiClient,
     required this.logger,
     required this.roundTracker,
+    this.active = true,
   });
 
   @override
@@ -49,6 +55,38 @@ class _TrainScreenState extends State<TrainScreen> {
   double _learningRate = _datasetLr;
   int _liveLabelIndex = 2; // Walking default
   bool _isTraining = false;
+
+  static const int _countdownSeconds = 3;
+  Timer? _countdownTimer;
+  int? _countdown; // 3, 2, 1 while counting down
+  bool _wasRecording = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _wasRecording = widget.sensorService.isRecording;
+    widget.sensorService.addListener(_onSensorChanged);
+  }
+
+  @override
+  void didUpdateWidget(TrainScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.active && oldWidget.active) _cancelCountdown();
+  }
+
+  @override
+  void dispose() {
+    _countdownTimer?.cancel();
+    widget.sensorService.removeListener(_onSensorChanged);
+    super.dispose();
+  }
+
+  /// Heavy haptic once a recording ends (target reached or stopped).
+  void _onSensorChanged() {
+    final recording = widget.sensorService.isRecording;
+    if (_wasRecording && !recording) HapticFeedback.heavyImpact();
+    _wasRecording = recording;
+  }
 
   double? _preAcc;
   double? _postAcc;
@@ -110,6 +148,7 @@ class _TrainScreenState extends State<TrainScreen> {
 
   void _setSource(_TrainingSource source) {
     if (source == _source) return;
+    _cancelCountdown();
     setState(() {
       _source = source;
       if (source == _TrainingSource.liveSensor) {
@@ -126,9 +165,83 @@ class _TrainScreenState extends State<TrainScreen> {
     final sensor = widget.sensorService;
     if (sensor.isRecording) {
       sensor.stopRecording();
+    } else if (_countdown != null) {
+      _cancelCountdown();
     } else {
-      sensor.startRecording(_liveLabelIndex);
+      _startCountdown();
     }
+  }
+
+  /// 3-2-1 countdown so the tap / pocketing motion is not recorded.
+  void _startCountdown() {
+    _countdownTimer?.cancel();
+    setState(() => _countdown = _countdownSeconds);
+    HapticFeedback.selectionClick();
+    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      final next = (_countdown ?? 1) - 1;
+      if (next > 0) {
+        setState(() => _countdown = next);
+        HapticFeedback.selectionClick();
+        return;
+      }
+      timer.cancel();
+      _countdownTimer = null;
+      setState(() => _countdown = null);
+      widget.sensorService.startRecording(_liveLabelIndex);
+      HapticFeedback.mediumImpact();
+    });
+  }
+
+  void _cancelCountdown() {
+    _countdownTimer?.cancel();
+    _countdownTimer = null;
+    if (_countdown != null && mounted) setState(() => _countdown = null);
+  }
+
+  Widget _buildCountdown(ThemeData theme) {
+    final scheme = theme.colorScheme;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+      decoration: BoxDecoration(
+        color: scheme.secondaryContainer,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: [
+          CircleAvatar(
+            radius: 20,
+            backgroundColor: scheme.primary,
+            foregroundColor: scheme.onPrimary,
+            child: Text(
+              '$_countdown',
+              style: theme.textTheme.titleLarge?.copyWith(
+                color: scheme.onPrimary,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              'Get ready: recording '
+              '${HarConstants.classNames[_liveLabelIndex]} starts in '
+              '$_countdown s',
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: scheme.onSecondaryContainer,
+              ),
+            ),
+          ),
+          TextButton(
+            onPressed: _cancelCountdown,
+            child: const Text('Cancel'),
+          ),
+        ],
+      ),
+    );
   }
 
   List<Widget> _buildLiveSection(ThemeData theme, LiveReplayBuffer replay) {
@@ -164,25 +277,28 @@ class _TrainScreenState extends State<TrainScreen> {
             child: Text(HarConstants.classNames[i]),
           ),
         ),
-        onChanged: _isTraining || recording
+        onChanged: _isTraining || recording || _countdown != null
             ? null
             : (val) {
                 if (val != null) setState(() => _liveLabelIndex = val);
               },
       ),
       const SizedBox(height: 10),
-      SizedBox(
-        width: double.infinity,
-        child: FilledButton.tonalIcon(
-          onPressed: _isTraining ? null : _toggleRecording,
-          icon: Icon(recording ? Icons.stop : Icons.fiber_manual_record),
-          label: Text(
-            recording
-                ? 'Stop Recording (${sensor.recordedInSession} / $target)'
-                : 'Record $target Windows',
+      if (_countdown != null)
+        _buildCountdown(theme)
+      else
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton.tonalIcon(
+            onPressed: _isTraining ? null : _toggleRecording,
+            icon: Icon(recording ? Icons.stop : Icons.fiber_manual_record),
+            label: Text(
+              recording
+                  ? 'Stop Recording (${sensor.recordedInSession} / $target)'
+                  : 'Record $target Windows',
+            ),
           ),
         ),
-      ),
       if (recording) ...[
         const SizedBox(height: 8),
         ClipRRect(
@@ -397,6 +513,7 @@ class _TrainScreenState extends State<TrainScreen> {
         final canTrain = !_isTraining &&
             !awaitingRound &&
             !widget.sensorService.isRecording &&
+            _countdown == null &&
             widget.modelManager.weights != null &&
             ((_source == _TrainingSource.datasetNpz && selected != null) ||
                 (_source == _TrainingSource.liveSensor && replay.canTrain));

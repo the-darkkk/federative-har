@@ -2,6 +2,7 @@ import 'package:dynamic_color/dynamic_color.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:flutter_app/core/native_har_bridge.dart';
+import 'package:flutter_app/screens/history_screen.dart';
 import 'package:flutter_app/screens/logs_server_screen.dart';
 import 'package:flutter_app/screens/monitor_screen.dart';
 import 'package:flutter_app/screens/train_screen.dart';
@@ -191,6 +192,11 @@ class _HomeShellState extends State<HomeShell> {
         themeController: widget.themeController,
         appVersion: widget.appVersion,
       ),
+      HistoryScreen(
+        apiClient: _apiClient,
+        modelManager: _modelManager,
+        active: _selectedIndex == 3,
+      ),
     ];
 
     return Scaffold(
@@ -219,6 +225,11 @@ class _HomeShellState extends State<HomeShell> {
             icon: Icon(Icons.terminal_outlined),
             selectedIcon: Icon(Icons.terminal),
             label: 'Logs & Server',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.history_outlined),
+            selectedIcon: Icon(Icons.history),
+            label: 'History',
           ),
         ],
       ),

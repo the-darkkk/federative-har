@@ -35,6 +35,44 @@ class RoundStatus {
       '(${secondsRemaining.ceil()}s remaining)';
 }
 
+/// One entry of `GET /api/v1/models/history`.
+class ModelHistoryEntry {
+  final int version;
+  final String sha256;
+  final int participantsCount;
+  final int totalSamples;
+  final double avgLocalLoss;
+  final double? valAccuracy; // 0.0..1.0, null if not evaluated
+  final DateTime createdAt; // local time
+
+  const ModelHistoryEntry({
+    required this.version,
+    required this.sha256,
+    required this.participantsCount,
+    required this.totalSamples,
+    required this.avgLocalLoss,
+    required this.valAccuracy,
+    required this.createdAt,
+  });
+
+  factory ModelHistoryEntry.fromJson(Map<String, dynamic> json) =>
+      ModelHistoryEntry(
+        version: (json['version'] as num).toInt(),
+        sha256: json['sha256'] as String,
+        participantsCount: (json['participants_count'] as num).toInt(),
+        totalSamples: (json['total_samples'] as num).toInt(),
+        avgLocalLoss: (json['avg_local_loss'] as num).toDouble(),
+        valAccuracy: (json['val_accuracy'] as num?)?.toDouble(),
+        createdAt: parseServerTimestamp(json['created_at'] as String),
+      );
+
+  /// The server stores naive UTC timestamps; treat a missing zone as UTC.
+  static DateTime parseServerTimestamp(String raw) {
+    final hasZone = RegExp(r'(Z|[+-]\d{2}:?\d{2})$').hasMatch(raw);
+    return DateTime.parse(hasZone ? raw : '${raw}Z').toLocal();
+  }
+}
+
 class FlApiClient {
   final ModelManager modelManager;
   final CommLogger logger;
@@ -148,6 +186,27 @@ class FlApiClient {
       return RoundStatus.fromJson(jsonDecode(resp.body) as Map<String, dynamic>);
     } catch (_) {
       return null;
+    }
+  }
+
+  /// Fetches all aggregated model versions (ascending). Throws on failure.
+  Future<List<ModelHistoryEntry>> fetchModelHistory(String serverUrl) async {
+    try {
+      final resp = await _httpClient
+          .get(Uri.parse('$serverUrl/api/v1/models/history'))
+          .timeout(const Duration(seconds: 8));
+      if (resp.statusCode != 200) {
+        throw http.ClientException('HTTP ${resp.statusCode}');
+      }
+      final list = (jsonDecode(resp.body) as List<dynamic>)
+          .map((e) => ModelHistoryEntry.fromJson(e as Map<String, dynamic>))
+          .toList()
+        ..sort((a, b) => a.version.compareTo(b.version));
+      logger.log('Fetched model history: ${list.length} versions');
+      return list;
+    } catch (e) {
+      logger.log('Model history fetch failed ($serverUrl): $e');
+      rethrow;
     }
   }
 

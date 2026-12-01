@@ -121,7 +121,9 @@ class _HomeShellState extends State<HomeShell> {
       MonitorScreen(
         modelManager: _modelManager,
         sensorService: _sensorService,
+        datasetManager: _datasetManager,
         apiClient: _apiClient,
+        logger: _logger,
       ),
       TrainScreen(
         modelManager: _modelManager,

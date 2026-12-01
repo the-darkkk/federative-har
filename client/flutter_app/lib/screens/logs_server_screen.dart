@@ -5,6 +5,7 @@ import 'package:flutter_app/services/app_version.dart';
 import 'package:flutter_app/services/comm_logger.dart';
 import 'package:flutter_app/services/fl_api_client.dart';
 import 'package:flutter_app/services/model_manager.dart';
+import 'package:flutter_app/services/round_status_tracker.dart';
 import 'package:flutter_app/services/theme_controller.dart';
 
 class LogsServerScreen extends StatefulWidget {
@@ -13,6 +14,7 @@ class LogsServerScreen extends StatefulWidget {
   final CommLogger logger;
   final ThemeController themeController;
   final AppVersion appVersion;
+  final RoundStatusTracker roundTracker;
 
   const LogsServerScreen({
     super.key,
@@ -21,6 +23,7 @@ class LogsServerScreen extends StatefulWidget {
     required this.logger,
     required this.themeController,
     required this.appVersion,
+    required this.roundTracker,
   });
 
   @override
@@ -46,7 +49,8 @@ class _LogsServerScreenState extends State<LogsServerScreen> {
   Future<void> _connectAndSync() async {
     if (_isConnecting) return;
     setState(() => _isConnecting = true);
-    await widget.apiClient.checkHealthAndSync(_urlController.text);
+    final ok = await widget.apiClient.checkHealthAndSync(_urlController.text);
+    if (ok) await widget.roundTracker.refresh();
     if (mounted) {
       setState(() => _isConnecting = false);
     }
@@ -122,6 +126,46 @@ class _LogsServerScreenState extends State<LogsServerScreen> {
                       );
                     },
                   ),
+                  ListenableBuilder(
+                    listenable: Listenable.merge([
+                      widget.roundTracker,
+                      widget.modelManager,
+                    ]),
+                    builder: (context, _) {
+                      final status = widget.roundTracker.status;
+                      if (status == null) return const SizedBox.shrink();
+                      final awaiting = widget.modelManager.isAwaitingRound;
+                      return Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Row(
+                          children: [
+                            Icon(
+                              awaiting
+                                  ? Icons.hourglass_top
+                                  : Icons.groups_outlined,
+                              size: 16,
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                'Round v${status.targetVersion}: '
+                                '${status.acceptedClients}/${status.minClients} '
+                                '• ${status.secondsRemaining.ceil()}s'
+                                '${awaiting ? ' • submitted' : ''}',
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
                   const SizedBox(height: 12),
                   SizedBox(
                     width: double.infinity,
@@ -167,10 +211,7 @@ class _LogsServerScreenState extends State<LogsServerScreen> {
                         value: ThemeMode.light,
                         label: Text('Light'),
                       ),
-                      ButtonSegment(
-                        value: ThemeMode.dark,
-                        label: Text('Dark'),
-                      ),
+                      ButtonSegment(value: ThemeMode.dark, label: Text('Dark')),
                     ],
                     selected: {widget.themeController.mode},
                     showSelectedIcon: false,

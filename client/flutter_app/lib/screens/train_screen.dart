@@ -9,6 +9,7 @@ import 'package:flutter_app/services/dataset_manager.dart';
 import 'package:flutter_app/services/fl_api_client.dart';
 import 'package:flutter_app/services/live_replay_buffer.dart';
 import 'package:flutter_app/services/model_manager.dart';
+import 'package:flutter_app/services/round_status_tracker.dart';
 import 'package:flutter_app/services/sensor_service.dart';
 
 enum _TrainingSource { datasetNpz, liveSensor }
@@ -19,6 +20,7 @@ class TrainScreen extends StatefulWidget {
   final SensorService sensorService;
   final FlApiClient apiClient;
   final CommLogger logger;
+  final RoundStatusTracker roundTracker;
 
   const TrainScreen({
     super.key,
@@ -27,6 +29,7 @@ class TrainScreen extends StatefulWidget {
     required this.sensorService,
     required this.apiClient,
     required this.logger,
+    required this.roundTracker,
   });
 
   @override
@@ -68,6 +71,41 @@ class _TrainScreenState extends State<TrainScreen> {
 
     final npz = await widget.datasetManager.loadSelectedDataset();
     return (flatX: npz.flatX, labels: npz.labels, inputMode: 'dataset');
+  }
+
+  Widget _buildRoundBanner(ThemeData theme) {
+    final status = widget.roundTracker.status;
+    final submitted = widget.modelManager.submittedVersion;
+    final detail = status != null ? status.summary : 'waiting for round status';
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.tertiaryContainer,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 16,
+            height: 16,
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              color: theme.colorScheme.onTertiaryContainer,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              'Submitted for v$submitted • $detail',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onTertiaryContainer,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   void _setSource(_TrainingSource source) {
@@ -348,13 +386,16 @@ class _TrainScreenState extends State<TrainScreen> {
         widget.datasetManager,
         widget.sensorService,
         widget.sensorService.replayBuffer,
+        widget.roundTracker,
       ]),
       builder: (context, _) {
         final datasets = widget.datasetManager.availableDatasets;
         final selected = widget.datasetManager.selectedDataset;
         final replay = widget.sensorService.replayBuffer;
 
+        final awaitingRound = widget.modelManager.isAwaitingRound;
         final canTrain = !_isTraining &&
+            !awaitingRound &&
             !widget.sensorService.isRecording &&
             widget.modelManager.weights != null &&
             ((_source == _TrainingSource.datasetNpz && selected != null) ||
@@ -503,6 +544,10 @@ class _TrainScreenState extends State<TrainScreen> {
                           ),
                         ],
                       ),
+                    ],
+                    if (awaitingRound) ...[
+                      const SizedBox(height: 4),
+                      _buildRoundBanner(theme),
                     ],
                     const SizedBox(height: 8),
                     SizedBox(

@@ -10,6 +10,7 @@ import 'package:flutter_app/services/comm_logger.dart';
 import 'package:flutter_app/services/dataset_manager.dart';
 import 'package:flutter_app/services/fl_api_client.dart';
 import 'package:flutter_app/services/model_manager.dart';
+import 'package:flutter_app/services/round_status_tracker.dart';
 import 'package:flutter_app/services/sensor_service.dart';
 import 'package:flutter_app/services/theme_controller.dart';
 
@@ -88,6 +89,7 @@ class _HomeShellState extends State<HomeShell> {
   late final ModelManager _modelManager;
   late final DatasetManager _datasetManager;
   late final FlApiClient _apiClient;
+  late final RoundStatusTracker _roundTracker;
   late final SensorService _sensorService;
 
   bool _initialized = false;
@@ -107,6 +109,11 @@ class _HomeShellState extends State<HomeShell> {
       _modelManager = ModelManager(bridge: _bridge, logger: _logger);
       _datasetManager = DatasetManager(logger: _logger);
       _apiClient = FlApiClient(modelManager: _modelManager, logger: _logger);
+      _roundTracker = RoundStatusTracker(
+        apiClient: _apiClient,
+        modelManager: _modelManager,
+        logger: _logger,
+      );
       _sensorService = SensorService(
         bridge: _bridge,
         modelManager: _modelManager,
@@ -131,6 +138,7 @@ class _HomeShellState extends State<HomeShell> {
   @override
   void dispose() {
     if (_initialized) {
+      _roundTracker.dispose();
       _sensorService.dispose();
       _datasetManager.dispose();
       _modelManager.dispose();
@@ -168,6 +176,7 @@ class _HomeShellState extends State<HomeShell> {
         logger: _logger,
       ),
       TrainScreen(
+        roundTracker: _roundTracker,
         modelManager: _modelManager,
         datasetManager: _datasetManager,
         sensorService: _sensorService,
@@ -175,6 +184,7 @@ class _HomeShellState extends State<HomeShell> {
         logger: _logger,
       ),
       LogsServerScreen(
+        roundTracker: _roundTracker,
         modelManager: _modelManager,
         apiClient: _apiClient,
         logger: _logger,

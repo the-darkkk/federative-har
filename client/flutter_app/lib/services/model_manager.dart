@@ -27,6 +27,7 @@ class ModelManager extends ChangeNotifier {
   String _serverUrl = defaultServerUrl;
   String _clientId = '';
   bool _isReady = false;
+  int? _submittedVersion;
   Directory? _docsDir;
 
   ModelManager({
@@ -36,6 +37,13 @@ class ModelManager extends ChangeNotifier {
 
   Float32List? get weights => _weights;
   int get version => _version;
+  int get currentVersion => _version;
+
+  /// Base version of the last accepted/duplicate submission, cleared once a
+  /// newer global model is synced.
+  int? get submittedVersion => _submittedVersion;
+  bool get isAwaitingRound =>
+      _submittedVersion != null && _submittedVersion == _version;
   String get source => _source;
   String get sha256 => _sha256;
   String get serverUrl => _serverUrl;
@@ -81,6 +89,18 @@ class ModelManager extends ChangeNotifier {
     await resetToLocalInit();
   }
 
+  void markSubmitted(int baseVersion) {
+    if (_submittedVersion == baseVersion) return;
+    _submittedVersion = baseVersion;
+    notifyListeners();
+  }
+
+  void clearSubmitted() {
+    if (_submittedVersion == null) return;
+    _submittedVersion = null;
+    notifyListeners();
+  }
+
   Future<void> resetToLocalInit() async {
     final initWeights = bridge.initWeights(seed: 42);
     final rawBytes = initWeights.buffer.asUint8List(
@@ -101,6 +121,7 @@ class ModelManager extends ChangeNotifier {
     _source = 'local_init';
     _sha256 = digest;
     _isReady = true;
+    _submittedVersion = null;
 
     logger.log(
       'Initialized baseline model Local Init v0 (seed=42, ${rawBytes.lengthInBytes} bytes)',
@@ -134,12 +155,16 @@ class ModelManager extends ChangeNotifier {
     _source = 'server';
     _sha256 = sha256Hex;
     _isReady = true;
+    if (_submittedVersion != null && version > _submittedVersion!) {
+      _submittedVersion = null;
+    }
     notifyListeners();
   }
 
   Future<void> setServerUrl(String url) async {
     final normalized = url.trim().replaceAll(RegExp(r'/+$'), '');
     if (normalized.isEmpty) return;
+    if (normalized != _serverUrl) _submittedVersion = null;
     _serverUrl = normalized;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_keyServerUrl, normalized);

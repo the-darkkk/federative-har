@@ -8,6 +8,33 @@ import 'package:flutter_app/core/native_har_bridge.dart';
 import 'package:flutter_app/services/comm_logger.dart';
 import 'package:flutter_app/services/model_manager.dart';
 
+/// Response of `GET /api/v1/round/status`.
+class RoundStatus {
+  final int targetVersion;
+  final int acceptedClients;
+  final int minClients;
+  final double secondsRemaining;
+
+  const RoundStatus({
+    required this.targetVersion,
+    required this.acceptedClients,
+    required this.minClients,
+    required this.secondsRemaining,
+  });
+
+  factory RoundStatus.fromJson(Map<String, dynamic> json) => RoundStatus(
+        targetVersion: (json['target_version'] as num).toInt(),
+        acceptedClients: (json['accepted_clients'] as num).toInt(),
+        minClients: (json['min_clients'] as num).toInt(),
+        secondsRemaining: (json['seconds_remaining'] as num).toDouble(),
+      );
+
+  /// e.g. `Round v11: 1/3 clients (22s remaining)`
+  String get summary =>
+      'Round v$targetVersion: $acceptedClients/$minClients clients '
+      '(${secondsRemaining.ceil()}s remaining)';
+}
+
 class FlApiClient {
   final ModelManager modelManager;
   final CommLogger logger;
@@ -110,6 +137,20 @@ class FlApiClient {
     }
   }
 
+  /// Fetches the active round status. Returns null on any network/HTTP error
+  /// (not logged, since this is polled every few seconds).
+  Future<RoundStatus?> fetchRoundStatus(String serverUrl) async {
+    try {
+      final resp = await _httpClient
+          .get(Uri.parse('$serverUrl/api/v1/round/status'))
+          .timeout(const Duration(seconds: 5));
+      if (resp.statusCode != 200) return null;
+      return RoundStatus.fromJson(jsonDecode(resp.body) as Map<String, dynamic>);
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<String> submitWeights({
     required Float32List weights,
     required int baseVersion,
@@ -154,6 +195,9 @@ class FlApiClient {
         logger.log(
           'Submitted base_v=$baseVersion ($sampleCount samples, loss=${localLoss.toStringAsFixed(4)}) -> 200 OK ($status)',
         );
+        if (status == 'accepted' || status == 'duplicate') {
+          modelManager.markSubmitted(baseVersion);
+        }
         return status;
       }
 

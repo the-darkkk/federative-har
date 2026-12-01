@@ -7,19 +7,21 @@ import 'package:sensors_plus/sensors_plus.dart';
 
 import 'package:flutter_app/core/native_har_bridge.dart';
 import 'package:flutter_app/services/comm_logger.dart';
+import 'package:flutter_app/services/live_replay_buffer.dart';
 import 'package:flutter_app/services/model_manager.dart';
 import 'package:flutter_app/services/step_counter.dart';
 
 class SensorService extends ChangeNotifier {
   static const int windowSize = HarConstants.inDim; // 128
   static const int stride = 32; // 0.64s @ 50Hz
+  static const int defaultRecordingTarget = 20;
 
   final NativeHarBridge bridge;
   final ModelManager modelManager;
   final CommLogger logger;
+  final LiveReplayBuffer replayBuffer;
 
   final ListQueue<List<double>> _ringBuffer = ListQueue<List<double>>(windowSize + 4);
-  final List<Float32List> _capturedFeatureWindows = [];
   final StepCounter _stepCounter = StepCounter();
 
   StreamSubscription<AccelerometerEvent>? _sub;
@@ -34,6 +36,12 @@ class SensorService extends ChangeNotifier {
   int _samplesSinceInfer = 0;
   DateTime _lastUiNotify = DateTime.fromMillisecondsSinceEpoch(0);
 
+  bool _isRecording = false;
+  int _recordingLabel = 0;
+  int _recordedInSession = 0;
+  int _recordingTarget = defaultRecordingTarget;
+  int _samplesSinceRecordStart = 0;
+
   int _predictedIndex = -1;
   List<double> _probabilities = List<double>.filled(HarConstants.outDim, 0.0);
 
@@ -41,7 +49,8 @@ class SensorService extends ChangeNotifier {
     required this.bridge,
     required this.modelManager,
     required this.logger,
-  });
+    LiveReplayBuffer? replayBuffer,
+  }) : replayBuffer = replayBuffer ?? LiveReplayBuffer();
 
   bool get isStreaming => _isStreaming;
   String? get sensorError => _sensorError;
@@ -58,8 +67,10 @@ class SensorService extends ChangeNotifier {
   double get confidence => (_predictedIndex >= 0) ? _probabilities[_predictedIndex] : 0.0;
   List<double> get probabilities => List<double>.unmodifiable(_probabilities);
   int get stepCount => _stepCounter.stepCount;
-  List<Float32List> get capturedFeatureWindows =>
-      List<Float32List>.unmodifiable(_capturedFeatureWindows);
+  bool get isRecording => _isRecording;
+  int get recordingLabel => _recordingLabel;
+  int get recordedInSession => _recordedInSession;
+  int get recordingTarget => _recordingTarget;
 
   void start() {
     if (_isStreaming) return;
@@ -93,13 +104,38 @@ class SensorService extends ChangeNotifier {
     notifyListeners();
   }
 
-  void resetSteps() {
-    _stepCounter.reset();
+  /// Records the next [targetWindows] live windows into [replayBuffer] under
+  /// [label]. Only windows made entirely of samples captured after this call
+  /// are used, so motion from before pressing Record is not mislabeled.
+  void startRecording(int label, {int targetWindows = defaultRecordingTarget}) {
+    RangeError.checkValueInInterval(label, 0, HarConstants.outDim - 1, 'label');
+    if (targetWindows <= 0) {
+      throw ArgumentError.value(targetWindows, 'targetWindows', 'must be > 0');
+    }
+    if (!_isStreaming) start();
+    _isRecording = true;
+    _recordingLabel = label;
+    _recordingTarget = targetWindows;
+    _recordedInSession = 0;
+    _samplesSinceRecordStart = 0;
+    logger.log(
+      'Recording $targetWindows windows of ${HarConstants.classNames[label]}',
+    );
     notifyListeners();
   }
 
-  void clearCapturedWindows() {
-    _capturedFeatureWindows.clear();
+  void stopRecording() {
+    if (!_isRecording) return;
+    _isRecording = false;
+    logger.log(
+      'Recording stopped: $_recordedInSession/$_recordingTarget windows of '
+      '${HarConstants.classNames[_recordingLabel]}',
+    );
+    notifyListeners();
+  }
+
+  void resetSteps() {
+    _stepCounter.reset();
     notifyListeners();
   }
 
@@ -116,6 +152,7 @@ class SensorService extends ChangeNotifier {
     }
     _ringBuffer.addLast([_x, _y, _z]);
     _samplesSinceInfer++;
+    if (_isRecording) _samplesSinceRecordStart++;
 
     var ranInference = false;
     if (_ringBuffer.length == windowSize && _samplesSinceInfer >= stride) {
@@ -132,9 +169,6 @@ class SensorService extends ChangeNotifier {
   }
 
   void _runInference() {
-    final weights = modelManager.weights;
-    if (weights == null) return;
-
     final rawInterleaved = List<double>.filled(windowSize * 3, 0.0);
     var idx = 0;
     for (final sample in _ringBuffer) {
@@ -149,11 +183,14 @@ class SensorService extends ChangeNotifier {
       scaleToG: 1.0 / HarConstants.gravityMs2,
     );
 
-    if (_capturedFeatureWindows.length >= 60) {
-      _capturedFeatureWindows.removeAt(0);
+    if (_isRecording && _samplesSinceRecordStart >= windowSize) {
+      replayBuffer.addWindow(_recordingLabel, features);
+      _recordedInSession++;
+      if (_recordedInSession >= _recordingTarget) stopRecording();
     }
-    _capturedFeatureWindows.add(features);
 
+    final weights = modelManager.weights;
+    if (weights == null) return;
     final probs = bridge.predict(weights, features);
     var bestIdx = 0;
     var bestVal = probs[0];

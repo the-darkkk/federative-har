@@ -47,22 +47,14 @@ class _TrainScreenState extends State<TrainScreen> {
   Future<({Float32List flatX, Int32List labels, String inputMode})>
       _prepareTrainingData() async {
     if (_source == _TrainingSource.liveSensor) {
-      final windows = widget.sensorService.capturedFeatureWindows;
-      if (windows.isEmpty) {
-        throw StateError('No live sensor windows captured yet.');
+      final buffer = widget.sensorService.replayBuffer;
+      if (!buffer.canTrain) {
+        throw StateError('Record at least 2 different activities first.');
       }
-      final n = windows.length;
-      final flat = Float32List(n * HarConstants.inDim);
-      final labels = Int32List(n);
-      for (var i = 0; i < n; i++) {
-        flat.setRange(
-          i * HarConstants.inDim,
-          (i + 1) * HarConstants.inDim,
-          windows[i],
-        );
-        labels[i] = _liveLabelIndex;
-      }
-      return (flatX: flat, labels: labels, inputMode: 'sensor');
+      final batch = buffer.buildShuffledBatch(
+        widget.modelManager.clientId.hashCode ^ widget.modelManager.version,
+      );
+      return (flatX: batch.flatX, labels: batch.labels, inputMode: 'sensor');
     }
 
     final npz = await widget.datasetManager.loadSelectedDataset();
@@ -162,17 +154,18 @@ class _TrainScreenState extends State<TrainScreen> {
         widget.modelManager,
         widget.datasetManager,
         widget.sensorService,
+        widget.sensorService.replayBuffer,
       ]),
       builder: (context, _) {
         final datasets = widget.datasetManager.availableDatasets;
         final selected = widget.datasetManager.selectedDataset;
-        final capturedCount =
-            widget.sensorService.capturedFeatureWindows.length;
+        final replay = widget.sensorService.replayBuffer;
+        final capturedCount = replay.totalWindows;
 
         final canTrain = !_isTraining &&
             widget.modelManager.weights != null &&
             ((_source == _TrainingSource.datasetNpz && selected != null) ||
-                (_source == _TrainingSource.liveSensor && capturedCount > 0));
+                (_source == _TrainingSource.liveSensor && replay.canTrain));
 
         return ListView(
           padding: const EdgeInsets.all(16),
@@ -304,7 +297,7 @@ class _TrainScreenState extends State<TrainScreen> {
                       Row(
                         children: [
                           Text(
-                            'Captured windows: $capturedCount / 60',
+                            'Replay buffer: $capturedCount windows',
                             style: theme.textTheme.bodyMedium?.copyWith(
                               fontWeight: FontWeight.w600,
                             ),
@@ -313,7 +306,7 @@ class _TrainScreenState extends State<TrainScreen> {
                           TextButton.icon(
                             onPressed: _isTraining || capturedCount == 0
                                 ? null
-                                : widget.sensorService.clearCapturedWindows,
+                                : replay.clearAll,
                             icon: const Icon(Icons.clear, size: 18),
                             label: const Text('Clear'),
                           ),

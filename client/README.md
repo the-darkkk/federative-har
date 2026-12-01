@@ -120,11 +120,12 @@ With `--rounds N > 1`, each client waits for the server to aggregate before it s
 
 ## `client/flutter_app`: Android client
 
-The app has three tabs:
+The app has four tabs:
 
 - **Monitor** shows inference on live sensor data or on a chosen `.npz` window, a step counter, and a match/mismatch check against the ground truth during dataset playback.
 - **Train MVP** trains on the device, using a `.npz` shard or captured live windows, and then submits the weights.
-- **Logs & Server** holds the server URL, the theme switch and the communication log.
+- **Logs & Server** holds the server URL, the theme switch, the current round status and the communication log.
+- **History** lists every global model version from `v0` to the newest one, with a chart of validation accuracy. Each version shows its accuracy, average loss, number of clients and samples, SHA-256 prefix and creation time, and the model loaded on the phone is marked **Active**. The data comes from `GET /api/v1/models/history`. Pull down or tap refresh to reload it.
 
 ### Prerequisites
 
@@ -190,7 +191,11 @@ The app allows plain HTTP (`usesCleartextTraffic="true"`), so no TLS setup is ne
 
 ### Live sensor fine-tuning
 
-On **Train MVP**, select **Live Sensor**, pick an activity and tap **Record 20 Windows** while you do that activity. Recording takes about 15 s and stops by itself.
+On **Train MVP**, select **Live Sensor**, pick an activity and tap **Record 20 Windows**.
+
+1. A 3-second countdown starts, with a short vibration each second. Use it to put the phone in your pocket and start the activity. Tap **Cancel** to stop the countdown before anything is recorded.
+2. A stronger vibration marks the start of recording. Keep doing the activity for about 15 s.
+3. A strong vibration marks the end, both when all 20 windows are recorded and when you tap **Stop**.
 
 You need recordings of at least 2 different activities before **Train & Submit Weights** is enabled. Training on a single class makes the model forget the others.
 

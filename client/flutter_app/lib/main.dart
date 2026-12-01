@@ -9,31 +9,48 @@ import 'package:flutter_app/services/dataset_manager.dart';
 import 'package:flutter_app/services/fl_api_client.dart';
 import 'package:flutter_app/services/model_manager.dart';
 import 'package:flutter_app/services/sensor_service.dart';
+import 'package:flutter_app/services/theme_controller.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const FederativeHarApp());
+  final themeController = ThemeController();
+  await themeController.load();
+  runApp(FederativeHarApp(themeController: themeController));
 }
 
 class FederativeHarApp extends StatelessWidget {
-  const FederativeHarApp({super.key});
+  final ThemeController themeController;
+
+  const FederativeHarApp({super.key, required this.themeController});
+
+  static ThemeData _buildTheme(Brightness brightness) => ThemeData(
+        useMaterial3: true,
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: Colors.teal,
+          brightness: brightness,
+        ),
+      );
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Federative HAR',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        useMaterial3: true,
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
+    return ListenableBuilder(
+      listenable: themeController,
+      builder: (context, _) => MaterialApp(
+        title: 'Federative HAR',
+        debugShowCheckedModeBanner: false,
+        theme: _buildTheme(Brightness.light),
+        darkTheme: _buildTheme(Brightness.dark),
+        themeMode: themeController.mode,
+        home: HomeShell(themeController: themeController),
       ),
-      home: const HomeShell(),
     );
   }
 }
 
 class HomeShell extends StatefulWidget {
-  const HomeShell({super.key});
+  final ThemeController themeController;
+
+  const HomeShell({super.key, required this.themeController});
 
   @override
   State<HomeShell> createState() => _HomeShellState();
@@ -136,6 +153,7 @@ class _HomeShellState extends State<HomeShell> {
         modelManager: _modelManager,
         apiClient: _apiClient,
         logger: _logger,
+        themeController: widget.themeController,
       ),
     ];
 

@@ -4,17 +4,20 @@ import 'package:flutter/services.dart';
 import 'package:flutter_app/services/comm_logger.dart';
 import 'package:flutter_app/services/fl_api_client.dart';
 import 'package:flutter_app/services/model_manager.dart';
+import 'package:flutter_app/services/theme_controller.dart';
 
 class LogsServerScreen extends StatefulWidget {
   final ModelManager modelManager;
   final FlApiClient apiClient;
   final CommLogger logger;
+  final ThemeController themeController;
 
   const LogsServerScreen({
     super.key,
     required this.modelManager,
     required this.apiClient,
     required this.logger,
+    required this.themeController,
   });
 
   @override
@@ -136,6 +139,47 @@ class _LogsServerScreenState extends State<LogsServerScreen> {
                 ],
               ),
             ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Icon(
+                Icons.palette_outlined,
+                size: 18,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 8),
+              Text('Theme', style: theme.textTheme.titleSmall),
+              const SizedBox(width: 12),
+              Expanded(
+                child: ListenableBuilder(
+                  listenable: widget.themeController,
+                  builder: (context, _) => SegmentedButton<ThemeMode>(
+                    segments: const [
+                      ButtonSegment(
+                        value: ThemeMode.system,
+                        label: Text('System'),
+                      ),
+                      ButtonSegment(
+                        value: ThemeMode.light,
+                        label: Text('Light'),
+                      ),
+                      ButtonSegment(
+                        value: ThemeMode.dark,
+                        label: Text('Dark'),
+                      ),
+                    ],
+                    selected: {widget.themeController.mode},
+                    showSelectedIcon: false,
+                    style: const ButtonStyle(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    onSelectionChanged: (s) =>
+                        widget.themeController.setMode(s.first),
+                  ),
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 12),
           Row(

@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
 
 import 'package:flutter_app/services/fl_api_client.dart';
@@ -93,12 +94,11 @@ class _HistoryScreenState extends State<HistoryScreen> {
           children
             ..add(_buildSummaryCard(theme, entries))
             ..add(const SizedBox(height: 12));
-          final accPoints = entries
-              .where((e) => e.valAccuracy != null)
-              .toList();
-          if (accPoints.length >= 2) {
+          final accCount = entries.where((e) => e.valAccuracy != null).length;
+          final lossCount = entries.where((e) => e.avgLocalLoss != null).length;
+          if (accCount >= 2 || lossCount >= 2) {
             children
-              ..add(_buildChartCard(theme, accPoints))
+              ..add(_buildChartCard(theme, entries))
               ..add(const SizedBox(height: 12));
           }
           for (final e in entries.reversed) {
@@ -241,33 +241,56 @@ class _HistoryScreenState extends State<HistoryScreen> {
     );
   }
 
-  Widget _buildChartCard(ThemeData theme, List<ModelHistoryEntry> points) {
+  Widget _buildChartCard(ThemeData theme, List<ModelHistoryEntry> entries) {
+    final scheme = theme.colorScheme;
+    final accColor = scheme.primary;
+    final lossColor = _lossColorFor(scheme);
     final active = widget.modelManager.source == 'server'
         ? widget.modelManager.version
         : null;
+    final acc = entries.where((e) => e.valAccuracy != null).toList();
+    final loss = entries.where((e) => e.avgLocalLoss != null).toList();
+
     return Card(
       elevation: 0,
-      color: theme.colorScheme.surfaceContainerHighest.withAlpha(120),
+      color: scheme.surfaceContainerHighest.withAlpha(120),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Validation Accuracy', style: theme.textTheme.titleSmall),
+            Wrap(
+              spacing: 16,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text('Training Progress', style: theme.textTheme.titleSmall),
+                _LegendItem(color: accColor, label: 'Val Accuracy (%)'),
+                _LegendItem(color: lossColor, label: 'Avg Loss'),
+              ],
+            ),
             const SizedBox(height: 12),
             SizedBox(
-              height: 180,
+              height: 190,
               width: double.infinity,
               child: CustomPaint(
-                painter: _AccuracyChartPainter(
-                  versions: [for (final p in points) p.version],
-                  accuracies: [for (final p in points) p.valAccuracy! * 100],
+                painter: _HistoryChartPainter(
+                  accuracy: _Series(
+                    [for (final e in acc) e.version],
+                    [for (final e in acc) e.valAccuracy! * 100],
+                    accColor,
+                  ),
+                  loss: _Series(
+                    [for (final e in loss) e.version],
+                    [for (final e in loss) e.avgLocalLoss!],
+                    lossColor,
+                  ),
                   activeVersion: active,
-                  lineColor: theme.colorScheme.primary,
-                  activeColor: theme.colorScheme.tertiary,
-                  gridColor: theme.colorScheme.outlineVariant,
+                  markerColor: scheme.onSurface,
+                  gridColor: scheme.outlineVariant,
                   labelStyle: theme.textTheme.labelSmall!.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
+                    color: scheme.onSurfaceVariant,
+                    fontSize: 10,
                   ),
                 ),
               ),
@@ -335,7 +358,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                 _MetricTile(label: 'Val Accuracy', value: _pct(e.valAccuracy)),
                 _MetricTile(
                   label: 'Avg Loss',
-                  value: e.avgLocalLoss.toStringAsFixed(4),
+                  value: e.avgLocalLoss?.toStringAsFixed(4) ?? '--',
                 ),
                 _MetricTile(label: 'Clients', value: '${e.participantsCount}'),
                 _MetricTile(label: 'Samples', value: '${e.totalSamples}'),
@@ -419,30 +442,121 @@ class _MetricTile extends StatelessWidget {
   }
 }
 
-/// Minimal line chart of validation accuracy (%) per model version.
-class _AccuracyChartPainter extends CustomPainter {
+class _LegendItem extends StatelessWidget {
+  final Color color;
+  final String label;
+
+  const _LegendItem({required this.color, required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 14,
+          height: 3,
+          decoration: BoxDecoration(
+            color: color,
+            borderRadius: BorderRadius.circular(2),
+          ),
+        ),
+        const SizedBox(width: 6),
+        Text(
+          label,
+          style: theme.textTheme.labelSmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Picks a loss color that stays distinguishable from the accuracy line:
+/// tertiary normally, error when a dynamic (Monet) palette makes tertiary
+/// too close to primary.
+Color _lossColorFor(ColorScheme scheme) {
+  final p = scheme.primary;
+  final t = scheme.tertiary;
+  final dr = p.r - t.r, dg = p.g - t.g, db = p.b - t.b;
+  final distance = math.sqrt(dr * dr + dg * dg + db * db); // 0..~1.73
+  return distance < 0.25 ? scheme.error : t;
+}
+
+/// One plotted series: (version, value) pairs sorted by version.
+class _Series {
   final List<int> versions;
-  final List<double> accuracies; // percent
+  final List<double> values;
+  final Color color;
+
+  const _Series(this.versions, this.values, this.color);
+
+  bool get isEmpty => versions.isEmpty;
+}
+
+/// Y-axis range that is never degenerate (max > min, all finite).
+class _AxisRange {
+  final double min;
+  final double max;
+
+  const _AxisRange(this.min, this.max);
+
+  double get span => max - min;
+
+  /// Accuracy in percent: whole 5% steps with padding, clamped to 0..100.
+  factory _AxisRange.percent(List<double> values) {
+    if (values.isEmpty) return const _AxisRange(0, 100);
+    final lo = values.reduce(math.min);
+    final hi = values.reduce(math.max);
+    var min = math.max(0.0, (lo / 5).floor() * 5 - 5.0);
+    var max = math.min(100.0, (hi / 5).ceil() * 5 + 5.0);
+    if (max - min < 10) {
+      max = math.min(100.0, min + 10);
+      min = math.max(0.0, max - 10);
+    }
+    return _AxisRange(min, max);
+  }
+
+  /// Loss: 10% padding around the data, floored at 0.
+  factory _AxisRange.loss(List<double> values) {
+    if (values.isEmpty) return const _AxisRange(0, 1);
+    final lo = values.reduce(math.min);
+    final hi = values.reduce(math.max);
+    var pad = (hi - lo) * 0.1;
+    if (pad <= 0) pad = math.max(hi.abs() * 0.1, 0.05);
+    final min = math.max(0.0, lo - pad);
+    var max = hi + pad;
+    if (!(max > min)) max = min + 1; // also catches NaN
+    return _AxisRange(min, max);
+  }
+}
+
+/// Dual-axis line chart: validation accuracy (left, %) and average local
+/// loss (right) per model version.
+class _HistoryChartPainter extends CustomPainter {
+  final _Series accuracy; // percent
+  final _Series loss;
   final int? activeVersion;
-  final Color lineColor;
-  final Color activeColor;
+  final Color markerColor;
   final Color gridColor;
   final TextStyle labelStyle;
 
-  _AccuracyChartPainter({
-    required this.versions,
-    required this.accuracies,
+  _HistoryChartPainter({
+    required this.accuracy,
+    required this.loss,
     required this.activeVersion,
-    required this.lineColor,
-    required this.activeColor,
+    required this.markerColor,
     required this.gridColor,
     required this.labelStyle,
   });
 
-  static const double _leftPad = 36;
+  static const double _leftPad = 34;
+  static const double _rightPad = 34;
   static const double _bottomPad = 20;
   static const double _topPad = 8;
-  static const double _rightPad = 8;
+  static const int _gridLines = 4;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -452,70 +566,100 @@ class _AccuracyChartPainter extends CustomPainter {
       size.width - _rightPad,
       size.height - _bottomPad,
     );
+    if (plot.width <= 0 || plot.height <= 0) return;
 
-    // Y range: data range padded to whole 5% steps, clamped to 0..100.
-    var minY = accuracies.reduce(math.min);
-    var maxY = accuracies.reduce(math.max);
-    minY = math.max(0, (minY / 5).floor() * 5 - 5).toDouble();
-    maxY = math.min(100, (maxY / 5).ceil() * 5 + 5).toDouble();
-    if (maxY - minY < 10) maxY = math.min(100, minY + 10);
+    final allVersions = <int>{...accuracy.versions, ...loss.versions}.toList()
+      ..sort();
+    if (allVersions.isEmpty) return;
+    final minX = allVersions.first.toDouble();
+    final spanX = math.max(1.0, allVersions.last - minX);
+    double xOf(int version) =>
+        plot.left + (version - minX) / spanX * plot.width;
 
-    final minX = versions.first.toDouble();
-    final maxX = versions.last.toDouble();
-    final spanX = math.max(1.0, maxX - minX);
-
-    Offset toPoint(int i) => Offset(
-      plot.left + (versions[i] - minX) / spanX * plot.width,
-      plot.bottom - (accuracies[i] - minY) / (maxY - minY) * plot.height,
-    );
+    final accRange = _AxisRange.percent(accuracy.values);
+    final lossRange = _AxisRange.loss(loss.values);
+    double yOf(double v, _AxisRange r) =>
+        plot.bottom - (v - r.min) / r.span * plot.height;
 
     final gridPaint = Paint()
       ..color = gridColor
       ..strokeWidth = 1;
-    const gridLines = 4;
-    for (var g = 0; g <= gridLines; g++) {
-      final y = plot.bottom - g / gridLines * plot.height;
+    for (var g = 0; g <= _gridLines; g++) {
+      final f = g / _gridLines;
+      final y = plot.bottom - f * plot.height;
       canvas.drawLine(Offset(plot.left, y), Offset(plot.right, y), gridPaint);
-      final value = minY + g / gridLines * (maxY - minY);
-      _drawText(
-        canvas,
-        '${value.round()}%',
-        Offset(plot.left - 4, y),
-        alignRight: true,
+      if (!accuracy.isEmpty) {
+        _drawText(
+          canvas,
+          '${(accRange.min + f * accRange.span).round()}%',
+          Offset(plot.left - 4, y),
+          align: _Align.right,
+          color: accuracy.color,
+        );
+      }
+      if (!loss.isEmpty) {
+        _drawText(
+          canvas,
+          (lossRange.min + f * lossRange.span).toStringAsFixed(2),
+          Offset(plot.right + 4, y),
+          align: _Align.left,
+          color: loss.color,
+        );
+      }
+    }
+
+    // X labels: up to ~5 evenly spaced versions plus the last one.
+    final labelStep = math.max(1, (allVersions.length / 5).ceil());
+    for (var i = 0; i < allVersions.length; i++) {
+      final isLast = i == allVersions.length - 1;
+      if (i % labelStep != 0 && !isLast) continue;
+      // Skip a label that would collide with the last one.
+      if (!isLast && allVersions.length - 1 - i < labelStep / 2) continue;
+      final v = allVersions[i];
+      _drawText(canvas, 'v$v', Offset(xOf(v), plot.bottom + 10));
+    }
+
+    _drawSeries(canvas, loss, (v) => yOf(v, lossRange), xOf, strokeWidth: 2);
+    _drawSeries(canvas, accuracy, (v) => yOf(v, accRange), xOf);
+  }
+
+  void _drawSeries(
+    Canvas canvas,
+    _Series s,
+    double Function(double) yOf,
+    double Function(int) xOf, {
+    double strokeWidth = 2.5,
+  }) {
+    if (s.isEmpty) return;
+    final points = [
+      for (var i = 0; i < s.versions.length; i++)
+        Offset(xOf(s.versions[i]), yOf(s.values[i])),
+    ];
+    if (points.any((p) => !p.dx.isFinite || !p.dy.isFinite)) return;
+
+    if (points.length >= 2) {
+      final path = Path()..moveTo(points.first.dx, points.first.dy);
+      for (final p in points.skip(1)) {
+        path.lineTo(p.dx, p.dy);
+      }
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = s.color
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = strokeWidth
+          ..strokeJoin = StrokeJoin.round,
       );
     }
 
-    // X labels: first, last and up to 4 evenly spaced versions in between.
-    final labelStep = math.max(1, (versions.length / 5).ceil());
-    for (var i = 0; i < versions.length; i++) {
-      if (i % labelStep != 0 && i != versions.length - 1) continue;
-      final p = toPoint(i);
-      _drawText(canvas, 'v${versions[i]}', Offset(p.dx, plot.bottom + 10));
-    }
-
-    final path = Path()..moveTo(toPoint(0).dx, toPoint(0).dy);
-    for (var i = 1; i < versions.length; i++) {
-      final p = toPoint(i);
-      path.lineTo(p.dx, p.dy);
-    }
-    canvas.drawPath(
-      path,
-      Paint()
-        ..color = lineColor
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.5
-        ..strokeJoin = StrokeJoin.round,
-    );
-
-    final dotPaint = Paint()..color = lineColor;
-    final activePaint = Paint()..color = activeColor;
-    for (var i = 0; i < versions.length; i++) {
-      final isActive = versions[i] == activeVersion;
-      canvas.drawCircle(
-        toPoint(i),
-        isActive ? 5.5 : 3,
-        isActive ? activePaint : dotPaint,
-      );
+    final dot = Paint()..color = s.color;
+    final ring = Paint()
+      ..color = markerColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2;
+    for (var i = 0; i < points.length; i++) {
+      canvas.drawCircle(points[i], 3, dot);
+      if (s.versions[i] == activeVersion) canvas.drawCircle(points[i], 6, ring);
     }
   }
 
@@ -523,21 +667,36 @@ class _AccuracyChartPainter extends CustomPainter {
     Canvas canvas,
     String text,
     Offset anchor, {
-    bool alignRight = false,
+    _Align align = _Align.center,
+    Color? color,
   }) {
     final tp = TextPainter(
-      text: TextSpan(text: text, style: labelStyle),
+      text: TextSpan(
+        text: text,
+        style: color == null ? labelStyle : labelStyle.copyWith(color: color),
+      ),
       textDirection: TextDirection.ltr,
     )..layout();
-    final dx = alignRight ? anchor.dx - tp.width : anchor.dx - tp.width / 2;
+    final dx = switch (align) {
+      _Align.left => anchor.dx,
+      _Align.right => anchor.dx - tp.width,
+      _Align.center => anchor.dx - tp.width / 2,
+    };
     tp.paint(canvas, Offset(dx, anchor.dy - tp.height / 2));
   }
 
   @override
-  bool shouldRepaint(_AccuracyChartPainter old) =>
-      old.versions != versions ||
-      old.accuracies != accuracies ||
+  bool shouldRepaint(_HistoryChartPainter old) =>
+      !listEquals(old.accuracy.versions, accuracy.versions) ||
+      !listEquals(old.accuracy.values, accuracy.values) ||
+      !listEquals(old.loss.versions, loss.versions) ||
+      !listEquals(old.loss.values, loss.values) ||
+      old.accuracy.color != accuracy.color ||
+      old.loss.color != loss.color ||
       old.activeVersion != activeVersion ||
-      old.lineColor != lineColor ||
-      old.gridColor != gridColor;
+      old.markerColor != markerColor ||
+      old.gridColor != gridColor ||
+      old.labelStyle != labelStyle;
 }
+
+enum _Align { left, center, right }

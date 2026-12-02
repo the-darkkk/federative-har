@@ -23,11 +23,11 @@ class RoundStatus {
   });
 
   factory RoundStatus.fromJson(Map<String, dynamic> json) => RoundStatus(
-        targetVersion: (json['target_version'] as num).toInt(),
-        acceptedClients: (json['accepted_clients'] as num).toInt(),
-        minClients: (json['min_clients'] as num).toInt(),
-        secondsRemaining: (json['seconds_remaining'] as num).toDouble(),
-      );
+    targetVersion: (json['target_version'] as num).toInt(),
+    acceptedClients: (json['accepted_clients'] as num).toInt(),
+    minClients: (json['min_clients'] as num).toInt(),
+    secondsRemaining: (json['seconds_remaining'] as num).toDouble(),
+  );
 
   /// e.g. `Round v11: 1/3 clients (22s remaining)`
   String get summary =>
@@ -41,7 +41,7 @@ class ModelHistoryEntry {
   final String sha256;
   final int participantsCount;
   final int totalSamples;
-  final double avgLocalLoss;
+  final double? avgLocalLoss; // null for v0 (no client updates)
   final double? valAccuracy; // 0.0..1.0, null if not evaluated
   final DateTime createdAt; // local time
 
@@ -61,7 +61,10 @@ class ModelHistoryEntry {
         sha256: json['sha256'] as String,
         participantsCount: (json['participants_count'] as num).toInt(),
         totalSamples: (json['total_samples'] as num).toInt(),
-        avgLocalLoss: (json['avg_local_loss'] as num).toDouble(),
+        // v0 is stored with a 0.0 placeholder; no clients trained it.
+        avgLocalLoss: ((json['participants_count'] as num?) ?? 0) > 0
+            ? (json['avg_local_loss'] as num?)?.toDouble()
+            : null,
         valAccuracy: (json['val_accuracy'] as num?)?.toDouble(),
         createdAt: parseServerTimestamp(json['created_at'] as String),
       );
@@ -112,7 +115,9 @@ class FlApiClient {
           .timeout(const Duration(seconds: 8));
 
       if (latestResp.statusCode != 200) {
-        logger.log('Failed to fetch model metadata: HTTP ${latestResp.statusCode}');
+        logger.log(
+          'Failed to fetch model metadata: HTTP ${latestResp.statusCode}',
+        );
         return false;
       }
 
@@ -126,12 +131,15 @@ class FlApiClient {
 
       logger.log('Local model: $localDesc | Server latest: v$serverVersion');
 
-      final needsDownload = modelManager.source != 'server' ||
+      final needsDownload =
+          modelManager.source != 'server' ||
           modelManager.version != serverVersion ||
           modelManager.sha256 != serverSha;
 
       if (!needsDownload) {
-        logger.log('Model v$serverVersion is already up to date (SHA-256 matched)');
+        logger.log(
+          'Model v$serverVersion is already up to date (SHA-256 matched)',
+        );
         return true;
       }
 
@@ -140,7 +148,9 @@ class FlApiClient {
           .timeout(const Duration(seconds: 15));
 
       if (weightsResp.statusCode != 200) {
-        logger.log('Failed to download weights: HTTP ${weightsResp.statusCode}');
+        logger.log(
+          'Failed to download weights: HTTP ${weightsResp.statusCode}',
+        );
         return false;
       }
 
@@ -183,7 +193,9 @@ class FlApiClient {
           .get(Uri.parse('$serverUrl/api/v1/round/status'))
           .timeout(const Duration(seconds: 5));
       if (resp.statusCode != 200) return null;
-      return RoundStatus.fromJson(jsonDecode(resp.body) as Map<String, dynamic>);
+      return RoundStatus.fromJson(
+        jsonDecode(resp.body) as Map<String, dynamic>,
+      );
     } catch (_) {
       return null;
     }
@@ -198,10 +210,11 @@ class FlApiClient {
       if (resp.statusCode != 200) {
         throw http.ClientException('HTTP ${resp.statusCode}');
       }
-      final list = (jsonDecode(resp.body) as List<dynamic>)
-          .map((e) => ModelHistoryEntry.fromJson(e as Map<String, dynamic>))
-          .toList()
-        ..sort((a, b) => a.version.compareTo(b.version));
+      final list =
+          (jsonDecode(resp.body) as List<dynamic>)
+              .map((e) => ModelHistoryEntry.fromJson(e as Map<String, dynamic>))
+              .toList()
+            ..sort((a, b) => a.version.compareTo(b.version));
       logger.log('Fetched model history: ${list.length} versions');
       return list;
     } catch (e) {

@@ -20,6 +20,7 @@ void main() {
     expect(e.version, 14);
     expect(e.valAccuracy, closeTo(0.558, 1e-9));
     expect(e.participantsCount, 3);
+    expect(e.avgLocalLoss, closeTo(0.91, 1e-9));
     expect(e.createdAt.toUtc(), DateTime.utc(2026, 12, 1, 22, 24, 54, 969, 552));
   });
 
@@ -34,6 +35,7 @@ void main() {
       'created_at': '2026-12-01T10:00:00+02:00',
     });
     expect(e.valAccuracy, isNull);
+    expect(e.avgLocalLoss, isNull); // v0 placeholder, no clients
     expect(e.createdAt.toUtc(), DateTime.utc(2026, 12, 1, 8));
   });
 }

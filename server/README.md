@@ -1,70 +1,167 @@
-# Central Federated Learning Server (`server/`)
+# Federated Learning Server (`server/`)
 
-FastAPI aggregation server, SQLAlchemy ORM persistence layer, and round state coordinator for Federated Human Activity Recognition (HAR).
+The server is built with FastAPI. It coordinates federated learning rounds, runs FedAvg (averaging client weights, weighted by sample count) and stores model versions in SQLite through SQLAlchemy. It scores every model on `data/processed/global_test.npz` using the same C99 core the clients run.
 
----
+The model is `16 -> 64 -> 6`. Each client turns a 128-sample accelerometer window into 16 features (see [`core/README.md`](../core/README.md)), so a weights payload is **1478 `float32` values = 5912 bytes**.
 
-## 1. Quickstart
+Run all commands from the repo root.
 
-Run the server locally using Uvicorn:
+## 1. Quickstart (end to end)
 
 ```bash
-uvicorn server.main:app --host 0.0.0.0 --port 8000 --reload
+pip install -r requirements.txt
+
+# 1. Build the C core: core/build/federative_har.dll / libfederative_har.so
+python core/build.py --test
+
+# 2. Prepare the dataset: writes data/processed/**/*.npz with X [N, 16]
+python data/prepare_dataset.py
+
+# 3. Pretrain the baseline model v0: writes server/storage/pretrained_v0.bin
+python server/pretrain.py
+
+# 4. Start the server
+uvicorn server.main:app --host 0.0.0.0 --port 8000
 ```
 
-Interactive Swagger documentation is accessible at:
-- Swagger UI: `http://localhost:8000/docs`
-- ReDoc: `http://localhost:8000/redoc`
+### What happens on startup
 
----
+When the database is empty, the server creates v0 like this:
 
-## 2. Configuration & Environment Variables
+1. If `server/storage/pretrained_v0.bin` exists and holds exactly 1478 floats, it becomes v0.
+2. Otherwise, if `AUTO_PRETRAIN=1` (the default) and `centralized_train.npz` exists, the server pretrains on startup, which takes a few seconds, and saves `pretrained_v0.bin`.
+3. Otherwise v0 starts from random weights (`fh_init_weights`, `INIT_SEED`).
 
-Settings are controlled via environment variables or loaded from default fallbacks:
+In every case v0 is scored on `global_test.npz` and saved as `storage/model_v0.bin` together with a database record. The uvicorn log shows which source was used.
+
+When the database already exists, the server resumes from its newest model. If that model's size doesn't match the current architecture, for example 8646-float weights from the old 128-input model, startup stops with an error that points to section 2.
+
+### Pretraining (`server/pretrain.py`)
+
+The script trains on `centralized_train.npz` with the C core's `fh_train_batch`:
+
+- 60 epochs
+- batch size 32
+- learning rate following a cosine curve from 0.05 down to 0.005
+
+It reports one line at the end:
+
+```
+epochs=60 final_train_loss=0.4444 val_accuracy=0.7265 weights=.../pretrained_v0.bin (1478 floats)
+```
+
+During training the features are z-scored (shifted and scaled to mean 0, standard deviation 1), because unscaled features train poorly with plain SGD. The scaling is then built into the first layer (`W1' = W1 / std`, `b1' = b1 - W1' @ mean`). So `pretrained_v0.bin` takes the raw 16 features that every client produces.
+
+Validation accuracy reaches about **73%**, up from about 26% for random weights.
+
+- The ceiling comes from the features, not from training: train accuracy is only about 80%.
+- Sitting and Standing both show a constant magnitude of about 1 g, so magnitude-only features can't reliably tell them apart on the 4 held-out test subjects.
+- The script prints a note when accuracy is below 80%.
+
+Options: `--epochs`, `--batch-size`, `--lr-max`, `--lr-min`, `--seed`, `--train`, `--test`, `--output`.
+
+## 2. Resetting state
+
+The server resumes from `server/federative_har.db` and the checkpoints in `server/storage/model_v*.bin`. Delete both:
+
+- when you start a new experiment
+- after you change the model dimensions or the feature extractor
+
+Keep `pretrained_v0.bin` unless you also want to pretrain again.
+
+Bash:
+
+```bash
+rm -f server/federative_har.db
+rm -f server/storage/model_v*.bin
+```
+
+PowerShell:
+
+```powershell
+Remove-Item server\federative_har.db -ErrorAction SilentlyContinue
+Remove-Item server\storage\model_v*.bin -ErrorAction SilentlyContinue
+```
+
+To also rebuild the baseline:
+
+```bash
+rm -f server/storage/pretrained_v0.bin
+python server/pretrain.py
+```
+
+Clients keep their own copy of the model. After a reset, have each phone tap **Connect & Sync** so it downloads the new v0. A phone still on the old model gets a `409` when it submits, which makes it sync too.
+
+## 3. Configuration
+
+All settings are environment variables.
 
 | Variable | Default | Description |
-| :--- | :--- | :--- |
-| `DATABASE_URL` | `sqlite:///./server/federative_har.db` | Database connection string. Switching to PostgreSQL (`postgresql+psycopg://user:pass@host:5432/dbname`) requires zero code changes. |
-| `MIN_CLIENTS` | `3` | Minimum valid client updates required to trigger immediate FedAvg aggregation. |
-| `ROUND_TIMEOUT_SEC` | `30.0` | Maximum wait time in seconds before an active round aggregates with available submissions (>= 1). |
-| `IN_DIM` | `128` | Model input dimension (window magnitude sequence length). |
-| `HID_DIM` | `64` | Hidden layer width. |
-| `OUT_DIM` | `6` | Number of activity target classes. |
-| `WEIGHTS_COUNT` | `8646` | Total float32 parameter count (34,584 bytes). |
-| `INIT_SEED` | `42` | Seed for deterministic bootstrap initialization of model `v0`. |
-| `STORAGE_DIR` | `server/storage` | File system path for saving binary model weight checkpoints (`model_vN.bin`). |
-| `GLOBAL_TEST_PATH` | `data/processed/global_test.npz` | Holdout validation dataset used for server-side evaluation. |
+|---|---|---|
+| `DATABASE_URL` | `sqlite:///server/federative_har.db` | SQLAlchemy URL. PostgreSQL (`postgresql+psycopg://user:pass@host:5432/db`) works without code changes. |
+| `MIN_CLIENTS` | `3` | Number of accepted updates that triggers FedAvg immediately. |
+| `ROUND_TIMEOUT_SEC` | `30.0` | Seconds after which a round with at least 1 update is aggregated anyway. |
+| `IN_DIM` / `HID_DIM` / `OUT_DIM` | `16` / `64` / `6` | Model dimensions. `IN_DIM` must match the C core's `fh_feature_dim()`, which the server checks on startup. |
+| `INIT_SEED` | `42` | Seed for random initialisation and pretraining. |
+| `STORAGE_DIR` | `server/storage` | Where `model_vN.bin` checkpoints are stored. |
+| `GLOBAL_TEST_PATH` | `data/processed/global_test.npz` | Test set the server scores models on. |
+| `CENTRALIZED_TRAIN_PATH` | `data/processed/centralized_train.npz` | Training set for pretraining. |
+| `PRETRAINED_WEIGHTS_PATH` | `server/storage/pretrained_v0.bin` | Pretrained baseline used as v0. |
+| `AUTO_PRETRAIN` | `1` | When `0`, a fresh database without `pretrained_v0.bin` starts from random weights. |
+| `PRETRAIN_EPOCHS` | `60` | Epochs for automatic pretraining and the default for `pretrain.py`. |
 
----
+`WEIGHTS_COUNT` is calculated from the dimensions (`in*hid + hid + hid*out + out = 1478`) and checked against `fh_weights_len` in the C core.
 
-## 3. REST API Specifications (`/api/v1`)
+All `*.bin` files in `server/storage/` are git-ignored.
 
-| Method | Endpoint | Description | Status Codes |
-| :--- | :--- | :--- | :--- |
-| `GET` | `/api/v1/health` | Service health status, current model version, and database backend. | `200` |
-| `GET` | `/api/v1/model/latest` | Metadata and validation accuracy for the active global model. | `200` |
-| `GET` | `/api/v1/model/latest/weights` | Raw binary `float32` weight stream (`application/octet-stream`) with `X-Model-Version` and `X-Weights-Sha256` headers. | `200` |
-| `POST` | `/api/v1/model/submit` | Submit client model update and telemetry via `multipart/form-data`. | `200` (accepted / duplicate)<br>`409` (stale model conflict)<br>`422` (invalid/corrupted weights buffer) |
-| `GET` | `/api/v1/round/status` | Current active round target version, accepted client count, threshold, and remaining timeout. | `200` |
-| `GET` | `/api/v1/models/history` | Chronological list of all model checkpoints and server evaluation metrics. | `200` |
-| `GET` | `/api/v1/telemetry` | Recent client submission telemetry logs (`limit` parameter, default 50). | `200` |
+## 4. API (`/api/v1`)
 
----
+Swagger UI is at `http://localhost:8000/docs` and ReDoc at `/redoc`. From a phone, use the PC's LAN IP instead of `localhost`.
 
-## 4. Client Submission Contract (`POST /api/v1/model/submit`)
+| Method | Endpoint | Description |
+|---|---|---|
+| `GET` | `/api/v1/health` | Status, current model version and database backend. |
+| `GET` | `/api/v1/model/latest` | Metadata of the current model: `version`, `in_dim` (16), `hid_dim`, `out_dim`, `weights_count` (1478), `sha256`, `val_accuracy`, `avg_local_loss`, `participants_count`, `total_samples`, `created_at`. |
+| `GET` | `/api/v1/model/latest/weights` | 5912 raw bytes (`application/octet-stream`), with `X-Model-Version` and `X-Weights-Sha256` headers. |
+| `POST` | `/api/v1/model/submit` | Submits a client update (multipart). Responses are listed below. |
+| `GET` | `/api/v1/round/status` | `target_version`, `accepted_clients`, `min_clients`, `seconds_remaining`. |
+| `GET` | `/api/v1/models/history` | All model versions, oldest first, with their metrics. |
+| `GET` | `/api/v1/telemetry` | Recent submission log (`?limit=`, default 50). |
 
-Multipart form data fields:
-- `client_id` (`string`, required): Unique identifier for the client device.
-- `base_version` (`integer`, required): The global model version from which local training started.
-- `sample_count` (`integer`, required): Number of training windows used in local update.
-- `local_loss` (`float`, required): Average Cross-Entropy loss on local client data.
-- `local_accuracy` (`float`, optional): Local validation accuracy if computed on device.
-- `platform` (`string`, required): Client OS / environment (e.g. `dummy_pc`, `android`, `ios`, `steam_deck`).
-- `input_mode` (`string`, required): Data source mode (`dataset` or `sensor`).
-- `train_time_ms` (`float`, optional): Wall-clock training duration in milliseconds.
-- `weights` (`binary file`, required): Exactly 8,646 `float32` values (34,584 bytes), matching C tensor layout `[W1, b1, W2, b2]`.
+### `POST /api/v1/model/submit`
 
-### Response Codes:
-- `200 OK`: Submission accepted (`status="accepted"`) or recognized duplicate (`status="duplicate"`).
-- `409 Conflict`: `base_version != current_version`. Returns error message and latest model metadata for client synchronization.
-- `422 Unprocessable Entity`: Byte length does not equal 34,584 bytes or buffer contains `NaN`/`Inf` values.
+The request is `multipart/form-data` with these fields:
+
+| Field | Type | Notes |
+|---|---|---|
+| `client_id` | string | Unique per device. |
+| `base_version` | int | The model version training started from. |
+| `sample_count` | int | Number of windows trained on. Used to weight the client in FedAvg. |
+| `local_loss` | float | Mean cross-entropy loss. |
+| `local_accuracy` | float, optional | |
+| `platform` | string | `dummy_pc`, `android`, ... |
+| `input_mode` | string | `dataset` or `sensor`. |
+| `train_time_ms` | float, optional | |
+| `weights` | file | Exactly 5912 bytes, 1478 `float32` values laid out as `[W1, b1, W2, b2]`. |
+
+Responses:
+
+- **`200`** with `status`:
+  - `accepted`
+  - `duplicate`: this client already submitted for the current round.
+- **`409`**: `base_version` isn't the current version. The body includes the latest model metadata.
+- **`422`**: wrong byte length, or `NaN`/`Inf` values in the weights.
+
+## 5. Tests
+
+```bash
+python -m pytest -v
+```
+
+The suite runs from the repo root and covers:
+
+- the C core through ctypes
+- the server API: aggregation, stale and duplicate submissions, invalid payloads, timeouts, the three ways v0 is created, and rejection of a stale database
+- dummy clients against the server, starting from both random and pretrained v0
+
+Tests use temporary databases and never touch `server/storage/`.

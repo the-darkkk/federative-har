@@ -133,7 +133,7 @@ async def submit_model_update(
     platform: str = Form(..., description="Client runtime platform (android, ios, dummy_pc, etc.)"),
     input_mode: str = Form(..., description="Source of training data ('dataset' or 'sensor')"),
     train_time_ms: Optional[float] = Form(None, description="Local training wall-clock time in milliseconds"),
-    weights: UploadFile = File(..., description="Binary float32 weights buffer (8646 floats = 34584 bytes)"),
+    weights: UploadFile = File(..., description="Binary float32 weights buffer (1478 floats = 5912 bytes for 16 -> 64 -> 6)"),
     db: Session = Depends(get_db),
 ):
     raw_bytes = await weights.read()

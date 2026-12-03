@@ -14,10 +14,10 @@ class ModelMetadata(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     version: int = Field(..., description="Model version index (0, 1, 2...)")
-    in_dim: int = Field(..., description="Input feature dimension (128)")
+    in_dim: int = Field(..., description="Input feature dimension (16 window features)")
     hid_dim: int = Field(..., description="Hidden layer dimension (64)")
     out_dim: int = Field(..., description="Output classes dimension (6)")
-    weights_count: int = Field(..., description="Total parameter count (8646)")
+    weights_count: int = Field(..., description="Total parameter count (1478)")
     sha256: str = Field(..., description="Hex SHA-256 digest of weights binary")
     val_accuracy: Optional[float] = Field(None, description="Validation accuracy on global_test (0.0 to 1.0)")
     avg_local_loss: float = Field(..., description="Weighted average client training loss")

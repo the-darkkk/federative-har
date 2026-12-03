@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import logging
 import time
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
@@ -13,6 +14,8 @@ from server.aggregator import compute_fedavg, validate_weights_buffer
 from server.database import ModelVersion, RoundSubmission, SessionLocal, TelemetryLog
 from server.schemas import ModelMetadata
 
+logger = logging.getLogger("uvicorn.error")
+
 
 class StaleModelException(Exception):
     def __init__(self, message: str, latest_model: ModelMetadata):
@@ -22,6 +25,39 @@ class StaleModelException(Exception):
 
 class InvalidWeightsException(Exception):
     pass
+
+
+def bootstrap_v0_weights() -> Tuple[np.ndarray, str]:
+    """Choose initial v0 weights: pretrained file, fresh pretraining, or random init."""
+    from server import pretrain
+
+    weights = pretrain.load_pretrained(config.PRETRAINED_WEIGHTS_PATH)
+    if weights is not None:
+        return weights, f"pretrained ({config.PRETRAINED_WEIGHTS_PATH.name})"
+
+    if config.PRETRAINED_WEIGHTS_PATH.is_file():
+        logger.warning(
+            "Ignoring %s: expected %d float32 weights",
+            config.PRETRAINED_WEIGHTS_PATH,
+            config.WEIGHTS_COUNT,
+        )
+
+    if config.AUTO_PRETRAIN and config.CENTRALIZED_TRAIN_PATH.is_file():
+        result = pretrain.pretrain(
+            train_path=config.CENTRALIZED_TRAIN_PATH,
+            test_path=None,
+            epochs=config.PRETRAIN_EPOCHS,
+        )
+        pretrain.save_weights(result.weights, config.PRETRAINED_WEIGHTS_PATH)
+        return result.weights, f"pretrained now ({result.epochs} epochs)"
+
+    weights = core_bridge.generate_initial_weights(
+        seed=config.INIT_SEED,
+        in_dim=config.IN_DIM,
+        hid_dim=config.HID_DIM,
+        out_dim=config.OUT_DIM,
+    )
+    return weights, f"random init (seed={config.INIT_SEED})"
 
 
 class RoundManager:
@@ -45,12 +81,7 @@ class RoundManager:
 
             if latest is None:
                 # Bootstrap initial model v0
-                v0_weights = core_bridge.generate_initial_weights(
-                    seed=config.INIT_SEED,
-                    in_dim=config.IN_DIM,
-                    hid_dim=config.HID_DIM,
-                    out_dim=config.OUT_DIM,
-                )
+                v0_weights, v0_source = bootstrap_v0_weights()
                 v0_bytes = v0_weights.tobytes()
                 v0_sha = hashlib.sha256(v0_bytes).hexdigest()
                 v0_path = config.STORAGE_DIR / "model_v0.bin"
@@ -77,6 +108,8 @@ class RoundManager:
                 db.add(model_v0)
                 db.commit()
                 db.refresh(model_v0)
+                acc_text = "n/a" if val_acc is None else f"{val_acc:.4f}"
+                logger.info("Created model v0 from %s, val_accuracy=%s", v0_source, acc_text)
 
                 self.current_version = 0
                 self.current_model = model_v0
@@ -86,6 +119,13 @@ class RoundManager:
                 self.current_model = latest
                 with open(latest.file_path, "rb") as f:
                     self.current_weights = np.frombuffer(f.read(), dtype=np.float32).copy()
+                if self.current_weights.size != config.WEIGHTS_COUNT:
+                    raise RuntimeError(
+                        f"Stored model v{latest.version} has {self.current_weights.size} weights, "
+                        f"expected {config.WEIGHTS_COUNT} ({config.IN_DIM} -> {config.HID_DIM} -> "
+                        f"{config.OUT_DIM}). Reset server state: delete server/federative_har.db "
+                        "and server/storage/model_v*.bin (see server/README.md)."
+                    )
 
             self.target_version = self.current_version + 1
             self.started_at = time.time()

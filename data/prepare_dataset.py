@@ -4,14 +4,18 @@ Processes raw MotionSense accelerometer CSVs into standardized ML-ready datasets
 - Sample rate: 50 Hz
 - Window size: 128 samples (2.56s), 50% overlap (stride 64)
 - Activity classes (0..5): dws (0), ups (1), wlk (2), jog (3), sit (4), std (5)
-- Feature: Orientation-invariant vector magnitude a_mag = sqrt(x^2 + y^2 + z^2)
+- Magnitude: orientation-invariant a_mag = sqrt(x^2 + y^2 + z^2) (g units)
+- Features: 16 window statistics per a_mag window, computed by the C99 core
+  (core/federative_har.c: fh_extract_features_mag) so data and devices match
 - Subject holdout: Subjects 1..20 for train, 21..24 for global test
 - Partitions: Centralized, 10-client IID, 10-client Non-IID (2 subjects/client)
 - Mobile Demo Bundle: 180 balanced raw 3-axis windows (30/class) rounded to 4 decimals
 """
 
 import argparse
+import ctypes
 import json
+import platform
 import os
 import re
 import subprocess
@@ -48,9 +52,65 @@ WINDOW_SIZE = 128
 STRIDE = 64
 RANDOM_SEED = 42
 
+FEATURE_DIM = 16
+FEATURE_NAMES = [
+    "mean", "std", "rms", "min", "max", "range", "mean_abs_dev",
+    "skewness_x0.2", "excess_kurtosis_x0.1", "mean_abs_diff", "max_abs_diff",
+    "rms_diff", "mean_crossing_rate", "energy_around_1g",
+    "autocorr_lag1", "autocorr_lag25",
+]
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+CORE_DIR = REPO_ROOT / "core"
+
 TRAIN_SUBJECTS = list(range(1, 21))  # 1..20 (inclusive)
 TEST_SUBJECTS = list(range(21, 25))  # 21..24 (inclusive)
 NUM_CLIENTS = 10
+
+
+def load_feature_extractor() -> ctypes.CDLL:
+    """Load core/build shared library (building it if missing)."""
+    system = platform.system().lower()
+    if system == "windows":
+        lib_name = "federative_har.dll"
+    elif system == "darwin":
+        lib_name = "libfederative_har.dylib"
+    else:
+        lib_name = "libfederative_har.so"
+    lib_path = CORE_DIR / "build" / lib_name
+    if not lib_path.exists():
+        subprocess.run([sys.executable, str(CORE_DIR / "build.py")], check=True)
+
+    lib = ctypes.CDLL(str(lib_path))
+    lib.fh_feature_dim.argtypes = []
+    lib.fh_feature_dim.restype = ctypes.c_int
+    lib.fh_extract_features_mag.argtypes = [
+        np.ctypeslib.ndpointer(dtype=np.float32, ndim=1, flags="C_CONTIGUOUS"),
+        np.ctypeslib.ndpointer(dtype=np.float32, ndim=1, flags="C_CONTIGUOUS, WRITEABLE"),
+        ctypes.c_int,
+    ]
+    lib.fh_extract_features_mag.restype = None
+
+    dim = lib.fh_feature_dim()
+    if dim != FEATURE_DIM:
+        raise RuntimeError(f"C core reports feature_dim={dim}, expected {FEATURE_DIM}")
+    return lib
+
+
+def extract_features(lib: ctypes.CDLL, mag_windows: List[np.ndarray]) -> List[np.ndarray]:
+    """Run each [WINDOW_SIZE] magnitude window through fh_extract_features_mag."""
+    out: List[np.ndarray] = []
+    for w in mag_windows:
+        feat = np.empty(FEATURE_DIM, dtype=np.float32)
+        lib.fh_extract_features_mag(np.ascontiguousarray(w, dtype=np.float32), feat, len(w))
+        out.append(feat)
+    return out
+
+
+def attach_features(subject_records: Dict[int, Dict[str, List[Any]]], lib: ctypes.CDLL) -> None:
+    """Add a "feat" list ([16] float32 per window) to every subject record."""
+    for record in subject_records.values():
+        record["feat"] = extract_features(lib, record["mag"])
 
 
 def ensure_dataset_extracted(raw_dir: Path) -> Path:
@@ -166,7 +226,7 @@ def build_splits(
     train_labels_list: List[int] = []
 
     for sub in TRAIN_SUBJECTS:
-        train_mag_list.extend(subject_records[sub]["mag"])
+        train_mag_list.extend(subject_records[sub]["feat"])
         train_raw_list.extend(subject_records[sub]["raw"])
         train_labels_list.extend(subject_records[sub]["labels"])
 
@@ -186,7 +246,7 @@ def build_splits(
     test_labels_list: List[int] = []
 
     for sub in TEST_SUBJECTS:
-        test_mag_list.extend(subject_records[sub]["mag"])
+        test_mag_list.extend(subject_records[sub]["feat"])
         test_raw_list.extend(subject_records[sub]["raw"])
         test_labels_list.extend(subject_records[sub]["labels"])
 
@@ -218,7 +278,7 @@ def build_splits(
         sub_b = 2 * client_id + 2
         assigned_subs = [sub_a, sub_b]
 
-        c_mag = subject_records[sub_a]["mag"] + subject_records[sub_b]["mag"]
+        c_mag = subject_records[sub_a]["feat"] + subject_records[sub_b]["feat"]
         c_labels = subject_records[sub_a]["labels"] + subject_records[sub_b]["labels"]
 
         c_X = np.array(c_mag, dtype=np.float32)
@@ -338,9 +398,11 @@ def save_dataset_artifacts(splits: Dict[str, Any], output_dir: Path) -> Dict[str
         "num_classes": NUM_CLASSES,
         "class_names": CLASS_NAMES,
         "class_mapping": CLASS_MAP,
-        "feature_type": "orientation_invariant_vector_magnitude",
-        "feature_formula": "sqrt(x^2 + y^2 + z^2)",
-        "feature_shape": [WINDOW_SIZE],
+        "feature_type": "invariant_window_statistics",
+        "feature_formula": "fh_extract_features_mag(sqrt(x^2 + y^2 + z^2)) [core/federative_har.c]",
+        "feature_dim": FEATURE_DIM,
+        "feature_shape": [FEATURE_DIM],
+        "feature_names": FEATURE_NAMES,
         "random_seed": RANDOM_SEED,
         "num_clients": NUM_CLIENTS,
         "subjects": {
@@ -387,13 +449,8 @@ def print_verification_summary(output_dir: Path) -> None:
         f"{'Artifact':<32} | {'X Shape':<14} | {'X Dtype':<9} | "
         f"{'y Shape':<12} | {'y Dtype':<7} | {'Class Distribution [0..5]'}"
     )
-    separator = "-" * 115
-
-    print("\n" + "=" * 115)
-    print("STAGE 0: DATASET PREPARATION VERIFICATION SUMMARY")
-    print("=" * 115)
+    print()
     print(header)
-    print(separator)
 
     # Centralized and Test
     for filename in ["centralized_train.npz", "global_test.npz"]:
@@ -405,8 +462,6 @@ def print_verification_summary(output_dir: Path) -> None:
             f"{filename:<32} | {str(X.shape):<14} | {str(X.dtype):<9} | "
             f"{str(y.shape):<12} | {str(y.dtype):<7} | {counts}"
         )
-
-    print(separator)
 
     # IID shards
     for i in range(NUM_CLIENTS):
@@ -420,8 +475,6 @@ def print_verification_summary(output_dir: Path) -> None:
             f"{str(y.shape):<12} | {str(y.dtype):<7} | {counts}"
         )
 
-    print(separator)
-
     # Non-IID shards
     for i in range(NUM_CLIENTS):
         name = f"non_iid/client_{i}.npz (S{2*i+1},{2*i+2})"
@@ -433,8 +486,6 @@ def print_verification_summary(output_dir: Path) -> None:
             f"{name:<32} | {str(X.shape):<14} | {str(X.dtype):<9} | "
             f"{str(y.shape):<12} | {str(y.dtype):<7} | {counts}"
         )
-
-    print(separator)
 
     # Mobile demo bundle
     bundle_path = output_dir / "mobile_demo_bundle.json"
@@ -448,7 +499,23 @@ def print_verification_summary(output_dir: Path) -> None:
         f"{str(b_windows.dtype):<9} | {str(b_labels.shape):<12} | {str(b_labels.dtype):<7} | {b_counts}"
     )
 
-    print("=" * 115)
+    verify_feature_files(output_dir)
+
+
+def verify_feature_files(output_dir: Path) -> None:
+    """Assert every .npz has X [N, FEATURE_DIM] float32 (finite) and y [N] int32."""
+    files = sorted(output_dir.glob("*.npz")) + sorted(output_dir.glob("*/*.npz"))
+    for path in files:
+        data = np.load(path)
+        X, y = data["X"], data["y"]
+        rel = path.relative_to(output_dir)
+        if X.ndim != 2 or X.shape[1] != FEATURE_DIM or X.dtype != np.float32:
+            raise ValueError(f"{rel}: X has shape {X.shape} dtype {X.dtype}")
+        if y.shape != (X.shape[0],) or y.dtype != np.int32:
+            raise ValueError(f"{rel}: y has shape {y.shape} dtype {y.dtype}")
+        if not np.isfinite(X).all():
+            raise ValueError(f"{rel}: X contains NaN or Inf")
+    print(f"Verified {len(files)} .npz files: X [N, {FEATURE_DIM}] float32 finite, y [N] int32.")
 
 
 def main() -> None:
@@ -478,13 +545,15 @@ def main() -> None:
     print(f"[INFO] Using accelerometer data from: {accel_dir}")
 
     subject_records = load_and_window_data(accel_dir)
+    lib = load_feature_extractor()
+    attach_features(subject_records, lib)
     splits = build_splits(subject_records, seed=args.seed)
 
     print(f"[INFO] Saving processed dataset artifacts to: {args.output_dir}")
     save_dataset_artifacts(splits, args.output_dir)
 
     print_verification_summary(args.output_dir)
-    print("[SUCCESS] Dataset pipeline executed successfully.")
+    print("[INFO] Dataset pipeline finished.")
 
 
 if __name__ == "__main__":

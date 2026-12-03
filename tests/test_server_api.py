@@ -12,6 +12,10 @@ from server.database import SessionLocal, init_db, reset_db_engine
 from server.main import app
 from server.round_manager import round_manager
 
+IN_DIM = 16
+WEIGHTS_COUNT = 1478  # 16*64 + 64 + 64*6 + 6
+WEIGHTS_BYTES = WEIGHTS_COUNT * 4  # 5912
+
 
 @pytest.fixture
 def test_setup(tmp_path, monkeypatch):
@@ -51,16 +55,16 @@ def test_startup_v0_model(test_setup):
     assert meta_res.status_code == 200
     meta = meta_res.json()
     assert meta["version"] == 0
-    assert meta["in_dim"] == 128
+    assert meta["in_dim"] == IN_DIM
     assert meta["hid_dim"] == 64
     assert meta["out_dim"] == 6
-    assert meta["weights_count"] == 8646
+    assert meta["weights_count"] == WEIGHTS_COUNT
     assert meta["participants_count"] == 0
     assert meta["val_accuracy"] is not None
 
     weights_res = client.get("/api/v1/model/latest/weights")
     assert weights_res.status_code == 200
-    assert len(weights_res.content) == 34584  # 8646 floats * 4 bytes
+    assert len(weights_res.content) == WEIGHTS_BYTES
     assert weights_res.headers["X-Model-Version"] == "0"
 
     expected_sha = hashlib.sha256(weights_res.content).hexdigest()
@@ -313,3 +317,91 @@ def test_history_and_telemetry_endpoints(test_setup):
     assert len(telemetry) >= 3
     client_ids = {t["client_id"] for t in telemetry}
     assert "history_client_0" in client_ids
+
+
+def _start_fresh(tmp_path, monkeypatch, name):
+    """Point the server at a fresh DB/storage and return the storage dir."""
+    storage = tmp_path / f"storage_{name}"
+    storage.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(config, "DATABASE_URL", f"sqlite:///{tmp_path / (name + '.db')}")
+    monkeypatch.setattr(config, "STORAGE_DIR", storage)
+    monkeypatch.setattr(config, "ROUND_TIMEOUT_SEC", 30.0)
+    reset_db_engine()
+    init_db()
+    return storage
+
+
+def _v0_meta_and_weights(tmp_path, monkeypatch, name):
+    _start_fresh(tmp_path, monkeypatch, name)
+    with TestClient(app) as client:
+        meta = client.get("/api/v1/model/latest").json()
+        weights = client.get("/api/v1/model/latest/weights").content
+    asyncio.run(round_manager.shutdown())
+    reset_db_engine()
+    return meta, np.frombuffer(weights, dtype=np.float32)
+
+
+def test_v0_loads_pretrained_file(tmp_path, monkeypatch):
+    """A valid pretrained_v0.bin becomes model v0 byte-for-byte."""
+    pretrained = core_bridge.generate_initial_weights(seed=7)
+    path = tmp_path / "pretrained_v0.bin"
+    path.write_bytes(pretrained.tobytes())
+    monkeypatch.setattr(config, "PRETRAINED_WEIGHTS_PATH", path)
+
+    meta, weights = _v0_meta_and_weights(tmp_path, monkeypatch, "pretrained")
+    assert meta["version"] == 0
+    assert np.array_equal(weights, pretrained)
+    assert meta["sha256"] == hashlib.sha256(pretrained.tobytes()).hexdigest()
+
+
+def test_v0_ignores_wrong_size_pretrained_file(tmp_path, monkeypatch):
+    """A stale 128-input (8646-float) file is ignored in favour of random init."""
+    path = tmp_path / "pretrained_v0.bin"
+    path.write_bytes(np.zeros(8646, dtype=np.float32).tobytes())
+    monkeypatch.setattr(config, "PRETRAINED_WEIGHTS_PATH", path)
+
+    meta, weights = _v0_meta_and_weights(tmp_path, monkeypatch, "wrong_size")
+    assert meta["weights_count"] == WEIGHTS_COUNT
+    assert np.array_equal(weights, core_bridge.generate_initial_weights(seed=config.INIT_SEED))
+
+
+def test_v0_auto_pretrains_when_missing(tmp_path, monkeypatch):
+    """Without pretrained_v0.bin the server pretrains from centralized_train.npz."""
+    if not config.CENTRALIZED_TRAIN_PATH.is_file():
+        pytest.skip("centralized_train.npz missing (run data/prepare_dataset.py)")
+    path = tmp_path / "auto" / "pretrained_v0.bin"
+    monkeypatch.setattr(config, "PRETRAINED_WEIGHTS_PATH", path)
+    monkeypatch.setattr(config, "AUTO_PRETRAIN", True)
+    monkeypatch.setattr(config, "PRETRAIN_EPOCHS", 2)
+
+    meta, weights = _v0_meta_and_weights(tmp_path, monkeypatch, "auto")
+    assert path.is_file() and path.stat().st_size == WEIGHTS_BYTES
+    assert np.array_equal(weights, np.frombuffer(path.read_bytes(), dtype=np.float32))
+    assert meta["val_accuracy"] is not None and meta["val_accuracy"] > 0.5
+
+
+def test_startup_rejects_stale_dimension_model(tmp_path, monkeypatch):
+    """An existing DB whose latest model has old 128-input weights fails loudly."""
+    storage = _start_fresh(tmp_path, monkeypatch, "stale")
+    old_path = storage / "model_v0.bin"
+    old_weights = np.zeros(8646, dtype=np.float32)
+    old_path.write_bytes(old_weights.tobytes())
+    with SessionLocal() as db:
+        db.add(
+            database.ModelVersion(
+                version=0,
+                file_path=str(old_path),
+                sha256=hashlib.sha256(old_weights.tobytes()).hexdigest(),
+                participants_count=0,
+                total_samples=0,
+                avg_local_loss=0.0,
+                val_accuracy=None,
+            )
+        )
+        db.commit()
+
+    with pytest.raises(RuntimeError, match="Reset server state"):
+        with TestClient(app):
+            pass
+    asyncio.run(round_manager.shutdown())
+    reset_db_engine()

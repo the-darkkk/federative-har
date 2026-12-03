@@ -3,6 +3,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Keep a*b+c unfused so desktop (GCC) and Android (clang) builds agree. */
+#pragma STDC FP_CONTRACT OFF
+
 int fh_weights_len(int in_dim, int hid_dim, int out_dim) {
     return (in_dim * hid_dim) + hid_dim + (hid_dim * out_dim) + out_dim;
 }
@@ -40,12 +43,116 @@ void fh_init_weights(float* weights, int in_dim, int hid_dim, int out_dim, unsig
     }
 }
 
+int fh_window_len(void) {
+    return FH_WINDOW_LEN;
+}
+
+int fh_feature_dim(void) {
+    return FH_FEATURE_DIM;
+}
+
+/* Lag-k autocorrelation normalised by N * var (biased estimator). */
+static float fh_autocorr(const float* x, int n, double mu, double var, int lag) {
+    if (n <= lag || var < 1e-12) {
+        return 0.0f;
+    }
+    double acc = 0.0;
+    for (int i = 0; i + lag < n; i++) {
+        acc += ((double)x[i] - mu) * ((double)x[i + lag] - mu);
+    }
+    return (float)(acc / ((double)n * var));
+}
+
+static float fh_clampf(float v, float lo, float hi) {
+    return (v < lo) ? lo : ((v > hi) ? hi : v);
+}
+
+void fh_extract_features_mag(const float* mag_window, float* out_features, int window_len) {
+    memset(out_features, 0, FH_FEATURE_DIM * sizeof(float));
+    if (window_len <= 0) {
+        return;
+    }
+    const float* x = mag_window;
+    const int n = window_len;
+
+    /* Pass 1: mean, min, max, sum of squares */
+    double sum = 0.0;
+    double sum_sq = 0.0;
+    float mn = x[0];
+    float mx = x[0];
+    for (int i = 0; i < n; i++) {
+        sum += x[i];
+        sum_sq += (double)x[i] * x[i];
+        if (x[i] < mn) mn = x[i];
+        if (x[i] > mx) mx = x[i];
+    }
+    const double mu = sum / n;
+
+    /* Pass 2: central moments, MAD, energy around 1 g */
+    double m2 = 0.0, m3 = 0.0, m4 = 0.0, mad = 0.0, energy = 0.0;
+    for (int i = 0; i < n; i++) {
+        const double d = (double)x[i] - mu;
+        const double d2 = d * d;
+        m2 += d2;
+        m3 += d2 * d;
+        m4 += d2 * d2;
+        mad += fabs(d);
+        const double e = (double)x[i] - 1.0;
+        energy += e * e;
+    }
+    const double var = m2 / n;
+    const double sigma = sqrt(var + 1e-8);
+    const double s3 = sigma * sigma * sigma;
+    const double skew = (m3 / n) / s3;
+    const double kurt = (m4 / n) / (s3 * sigma) - 3.0;
+
+    /* Pass 3: first differences and mean crossings */
+    double diff_abs = 0.0, diff_sq = 0.0, diff_max = 0.0;
+    int crossings = 0;
+    for (int i = 0; i + 1 < n; i++) {
+        const double d = (double)x[i + 1] - (double)x[i];
+        const double ad = fabs(d);
+        diff_abs += ad;
+        diff_sq += d * d;
+        if (ad > diff_max) diff_max = ad;
+        if (((double)x[i] - mu) * ((double)x[i + 1] - mu) < 0.0) crossings++;
+    }
+    const int pairs = n - 1;
+
+    out_features[0] = (float)mu;
+    out_features[1] = (float)sigma;
+    out_features[2] = (float)sqrt(sum_sq / n);
+    out_features[3] = mn;
+    out_features[4] = mx;
+    out_features[5] = mx - mn;
+    out_features[6] = (float)(mad / n);
+    out_features[7] = 0.2f * fh_clampf((float)skew, -10.0f, 10.0f);
+    out_features[8] = 0.1f * fh_clampf((float)kurt, -10.0f, 20.0f);
+    out_features[9] = pairs > 0 ? (float)(diff_abs / pairs) : 0.0f;
+    out_features[10] = (float)diff_max;
+    out_features[11] = pairs > 0 ? (float)sqrt(diff_sq / pairs) : 0.0f;
+    out_features[12] = pairs > 0 ? (float)crossings / (float)pairs : 0.0f;
+    out_features[13] = (float)(energy / n);
+    out_features[14] = fh_autocorr(x, n, mu, var, 1);
+    out_features[15] = fh_autocorr(x, n, mu, var, 25);
+}
+
 void fh_preprocess_window(const float* raw_xyz, float* out_features, int window_len, float scale_to_g) {
+    float stack_mag[512];
+    float* mag = (window_len <= 512) ? stack_mag : (float*)malloc((size_t)window_len * sizeof(float));
+    if (mag == NULL) {
+        memset(out_features, 0, FH_FEATURE_DIM * sizeof(float));
+        return;
+    }
     for (int i = 0; i < window_len; i++) {
         float x = raw_xyz[3 * i + 0] * scale_to_g;
         float y = raw_xyz[3 * i + 1] * scale_to_g;
         float z = raw_xyz[3 * i + 2] * scale_to_g;
-        out_features[i] = sqrtf(x * x + y * y + z * z);
+        mag[i] = sqrtf(x * x + y * y + z * z);
+    }
+    fh_extract_features_mag(mag, out_features, window_len);
+    if (mag != stack_mag) {
+        free(mag);
     }
 }
 

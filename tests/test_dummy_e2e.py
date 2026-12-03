@@ -104,3 +104,52 @@ def test_dummy_clients_e2e_round(e2e_setup):
         assert t["input_mode"] == "dataset"
         assert t["sample_count"] > 0
         assert t["local_loss"] > 0.0
+
+
+def test_dummy_round_from_pretrained_v0(tmp_path, monkeypatch):
+    """A federated round starting from the pretrained baseline keeps its accuracy."""
+    from server import pretrain
+
+    if not config.CENTRALIZED_TRAIN_PATH.is_file():
+        pytest.skip("centralized_train.npz missing (run data/prepare_dataset.py)")
+
+    result = pretrain.pretrain(test_path=None, epochs=20)
+    path = tmp_path / "pretrained_v0.bin"
+    pretrain.save_weights(result.weights, path)
+    monkeypatch.setattr(config, "PRETRAINED_WEIGHTS_PATH", path)
+
+    storage = tmp_path / "storage_pre"
+    storage.mkdir()
+    monkeypatch.setattr(config, "DATABASE_URL", f"sqlite:///{tmp_path / 'pre.db'}")
+    monkeypatch.setattr(config, "STORAGE_DIR", storage)
+    monkeypatch.setattr(config, "MIN_CLIENTS", 3)
+    monkeypatch.setattr(config, "ROUND_TIMEOUT_SEC", 30.0)
+    reset_db_engine()
+    init_db()
+
+    with TestClient(app) as client:
+        meta_v0 = client.get("/api/v1/model/latest").json()
+        assert meta_v0["in_dim"] == 16 and meta_v0["weights_count"] == 1478
+        acc_v0 = meta_v0["val_accuracy"]
+        assert acc_v0 > 0.65, f"pretrained v0 accuracy too low: {acc_v0:.4f}"
+
+        for i in range(3):
+            res = run_client_round(
+                server_url="http://testserver",
+                dataset_path=str(REPO_ROOT / f"data/processed/non_iid/client_{i}.npz"),
+                client_id=f"pre_client_{i}",
+                epochs=5,
+                batch_size=32,
+                lr=0.05,
+                http_client=client,
+            )
+            assert res["status"] == "accepted"
+
+        meta_v1 = client.get("/api/v1/model/latest").json()
+        assert meta_v1["version"] == 1
+        assert meta_v1["val_accuracy"] > acc_v0 - 0.05, (
+            f"round from pretrained v0 collapsed: {acc_v0:.4f} -> {meta_v1['val_accuracy']:.4f}"
+        )
+
+    asyncio.run(round_manager.shutdown())
+    reset_db_engine()

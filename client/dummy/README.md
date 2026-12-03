@@ -1,14 +1,19 @@
 # Reference Python Dummy Client (`client/dummy/`)
 
-A desktop reference client that simulates mobile device execution using the C99 compute core (`federative_har.dll` / `libfederative_har.so`) and communicating via the server REST API.
+A desktop client that stands in for a phone. It trains with the C99 core (`federative_har.dll` / `libfederative_har.so`) and talks to the server over its REST API.
+
+The client reads the model dimensions from `GET /api/v1/model/latest`, currently `in_dim=16` and `weights_count=1478` (5912 bytes), so nothing is hardcoded. It trains on `.npz` shards with `X [N, 16]`, which are the 16 window features from `data/prepare_dataset.py`. If a shard's width doesn't match the server's `in_dim`, for example an old `[N, 128]` shard, the client stops with an error asking you to regenerate it.
 
 ---
 
 ## 1. Start the Aggregation Server
 
-In a terminal, start the central server:
+From the repo root, build the core, prepare the data, pretrain v0, then start the server:
 
 ```bash
+python core/build.py
+python data/prepare_dataset.py
+python server/pretrain.py
 uvicorn server.main:app --host 0.0.0.0 --port 8000
 ```
 
@@ -45,5 +50,5 @@ Upon the 3rd submission:
 2. Inspect `GET /api/v1/model/latest` in Swagger UI (`http://localhost:8000/docs`):
    - `version` advances from `0` to `1`.
    - `participants_count` equals `3`.
-   - `val_accuracy` reflects server-side holdout performance.
+   - `val_accuracy` reflects server-side holdout performance. Starting from the pretrained v0 (about 73%), one round of 5 epochs at learning rate 0.05 per client typically stays within about 1–2 points of v0. Starting from random weights (`AUTO_PRETRAIN=0` without `pretrained_v0.bin`), accuracy rises clearly.
 3. Inspect `GET /api/v1/telemetry` to view submission metrics and training runtimes.

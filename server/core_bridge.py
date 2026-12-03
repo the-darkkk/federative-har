@@ -2,6 +2,7 @@ import ctypes
 import os
 import platform
 import subprocess
+import sys
 from pathlib import Path
 from typing import Optional
 
@@ -31,7 +32,7 @@ def get_core_lib():
     lib_path = build_dir / lib_name
     if not lib_path.exists():
         build_script = core_dir / "build.py"
-        subprocess.run(["python", str(build_script)], check=True)
+        subprocess.run([sys.executable, str(build_script)], check=True)
 
     lib = ctypes.CDLL(str(lib_path))
 
@@ -48,6 +49,18 @@ def get_core_lib():
         ctypes.c_uint,
     ]
     lib.fh_init_weights.restype = None
+
+    lib.fh_window_len.argtypes = []
+    lib.fh_window_len.restype = ctypes.c_int
+    lib.fh_feature_dim.argtypes = []
+    lib.fh_feature_dim.restype = ctypes.c_int
+
+    lib.fh_extract_features_mag.argtypes = [
+        np.ctypeslib.ndpointer(dtype=np.float32, ndim=1, flags="C_CONTIGUOUS"),
+        np.ctypeslib.ndpointer(dtype=np.float32, ndim=1, flags="C_CONTIGUOUS, WRITEABLE"),
+        ctypes.c_int,
+    ]
+    lib.fh_extract_features_mag.restype = None
 
     # 3. void fh_preprocess_window(const float* raw_xyz, float* out_features, int window_len, float scale_to_g)
     lib.fh_preprocess_window.argtypes = [
@@ -82,8 +95,40 @@ def get_core_lib():
     ]
     lib.fh_train_batch.restype = ctypes.c_float
 
+    feature_dim = lib.fh_feature_dim()
+    if feature_dim != config.IN_DIM:
+        raise RuntimeError(
+            f"C core extracts {feature_dim} features but IN_DIM={config.IN_DIM}; "
+            "rebuild core (python core/build.py) or fix IN_DIM"
+        )
+    c_weights = lib.fh_weights_len(config.IN_DIM, config.HID_DIM, config.OUT_DIM)
+    if c_weights != config.WEIGHTS_COUNT:
+        raise RuntimeError(f"fh_weights_len={c_weights} != WEIGHTS_COUNT={config.WEIGHTS_COUNT}")
+
     _core_lib = lib
     return _core_lib
+
+
+def weights_count(
+    in_dim: int = config.IN_DIM,
+    hid_dim: int = config.HID_DIM,
+    out_dim: int = config.OUT_DIM,
+) -> int:
+    """Parameter count as computed by the C core (1478 for 16 -> 64 -> 6)."""
+    return get_core_lib().fh_weights_len(in_dim, hid_dim, out_dim)
+
+
+def load_feature_split(path: Path | str, in_dim: int = config.IN_DIM) -> tuple[np.ndarray, np.ndarray]:
+    """Load (X, y) from an .npz shard, checking X is [N, in_dim]."""
+    data = np.load(path)
+    X = np.ascontiguousarray(data["X"], dtype=np.float32)
+    y = np.ascontiguousarray(data["y"], dtype=np.int32)
+    if X.ndim != 2 or X.shape[1] != in_dim:
+        raise ValueError(
+            f"{path}: X has shape {X.shape}, expected [N, {in_dim}] "
+            "(regenerate with python data/prepare_dataset.py)"
+        )
+    return X, y
 
 
 def generate_initial_weights(
@@ -110,9 +155,7 @@ def evaluate_weights(
     if not path.is_file():
         return None
 
-    data = np.load(path)
-    X_test = np.ascontiguousarray(data["X"], dtype=np.float32)
-    y_test = np.ascontiguousarray(data["y"], dtype=np.int32)
+    X_test, y_test = load_feature_split(path, in_dim)
 
     total_samples = len(y_test)
     if total_samples == 0:

@@ -4,6 +4,8 @@ import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 
+import 'package:flutter_app/core/native_har_bridge.dart';
+
 class NpzDataset {
   final Float32List flatX;
   final Int32List labels;
@@ -42,9 +44,11 @@ class NpzLoader {
     final xParsed = _parseNpy(Uint8List.fromList(xEntry.content as List<int>));
     final yParsed = _parseNpy(Uint8List.fromList(yEntry.content as List<int>));
 
-    if (xParsed.shape.length != 2 || xParsed.shape[1] != 128) {
+    const dim = HarConstants.inDim;
+    if (xParsed.shape.length != 2 || xParsed.shape[1] != dim) {
       throw FormatException(
-        'Expected X shape [N, 128], got ${xParsed.shape}',
+        'Expected X shape [N, $dim] (16 window features), got ${xParsed.shape}. '
+        'Regenerate shards with data/prepare_dataset.py.',
       );
     }
     final numSamples = xParsed.shape[0];
@@ -54,7 +58,7 @@ class NpzLoader {
       );
     }
 
-    final flatX = _decodeFloat32Payload(xParsed.payload, xParsed.descr, numSamples * 128);
+    final flatX = _decodeFloat32Payload(xParsed.payload, xParsed.descr, numSamples * dim);
     final labels = _decodeInt32Payload(yParsed.payload, yParsed.descr, numSamples);
 
     return NpzDataset(

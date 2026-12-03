@@ -13,7 +13,7 @@ void main() {
 
     final dataset = await NpzLoader.loadFile(file);
     expect(dataset.numSamples, greaterThan(0));
-    expect(dataset.flatX.length, dataset.numSamples * 128);
+    expect(dataset.flatX.length, dataset.numSamples * 16);
     expect(dataset.labels.length, dataset.numSamples);
   });
 }

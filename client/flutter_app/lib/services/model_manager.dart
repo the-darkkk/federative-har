@@ -84,6 +84,10 @@ class ModelManager extends ChangeNotifier {
         notifyListeners();
         return;
       }
+      logger.log(
+        'Discarded stored model (${bytes.lengthInBytes} bytes, expected '
+        '${HarConstants.weightsByteSize}); architecture changed, sync to get v0',
+      );
     }
 
     await resetToLocalInit();

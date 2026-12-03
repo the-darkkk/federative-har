@@ -428,7 +428,7 @@ class _MonitorScreenState extends State<MonitorScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'No .npz datasets imported yet. Import a shard with X [N, 128] '
+            'No .npz datasets imported yet. Import a shard with X [N, 16] '
             'float32 and y [N] labels.',
             style: theme.textTheme.bodySmall?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,

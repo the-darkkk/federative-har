@@ -7,7 +7,7 @@ Two federated learning clients talk to the FastAPI server (`server/`, port `8000
 | [`dummy/`](dummy/) | Desktop Python | `.npz` shards only |
 | [`flutter_app/`](flutter_app/) | Android (ARM64) | `.npz` shards and live 50 Hz accelerometer |
 
-Both clients compile the same C99 source, [`core/federative_har.c`](../core/federative_har.c) (MLP `128 -> 64 -> 6`, 8646 `float32` weights). Prediction, training (`fh_train_batch`) and preprocessing (`fh_preprocess_window`) therefore run the same math on a PC and on a phone, so the server can average weights from either client.
+Both clients compile the same C99 source, [`core/federative_har.c`](../core/federative_har.c). Feature extraction, prediction and training (`fh_train_batch`) therefore run the same math on a PC and on a phone, so the server can average weights from either client.
 
 - The dummy client loads `core/build/federative_har.dll` / `libfederative_har.so` with `ctypes`.
 - The Flutter app compiles `core/federative_har.c` into `libfederative_har.so` with the NDK through [`flutter_app/native/CMakeLists.txt`](flutter_app/native/CMakeLists.txt), and calls it with `dart:ffi`.
@@ -20,11 +20,26 @@ One federated round runs like this:
 
 The server runs FedAvg once `MIN_CLIENTS` submissions arrive (default `3`), or when `ROUND_TIMEOUT_SEC` runs out (default `30`). See [`server/README.md`](../server/README.md).
 
+## From sensor stream to model input
+
+The model doesn't see raw samples. It sees 16 numbers that summarise a 2.56 s window:
+
+```
+50 Hz accelerometer (x, y, z) --> 128-sample window --> a_mag = sqrt(x^2 + y^2 + z^2) in g --> 16 features --> MLP 16 -> 64 -> 6
+                                                       \------------ inside libfederative_har.so -----------/
+```
+
+- **On the phone:** the app keeps a buffer of the last 128 samples. Every 32 samples (0.64 s) it calls `fh_preprocess_window`, which computes the magnitudes and passes them to `fh_extract_features_mag`. The 16 features include mean, std, min and max, jerk, mean-crossing rate and lag-1 / lag-25 autocorrelation; the full list is in [`core/README.md`](../core/README.md).
+- **In the dataset:** `data/prepare_dataset.py` runs every MotionSense window through the same `fh_extract_features_mag`. That's why the `.npz` shards have shape `[N, 16]`. Features from the dataset and from the phone path are bit-identical for the same window.
+- **Monitor tab:** it still shows the raw `X`, `Y`, `Z` (m/s²) and `|a|` (g) readings. Only inference and the replay buffer use the 16-float feature vectors.
+
+The model has **1478 `float32` weights, which is 5912 bytes**.
+
 ## Dataset format
 
 Both clients read the same NumPy `.npz` files:
 
-- `X`: `float32 [N, 128]`. One row is one 2.56 s window at 50 Hz, stored as the acceleration magnitude `a_mag` (already preprocessed).
+- `X`: `float32 [N, 16]`. One row holds the 16 features of one 2.56 s window.
 - `y`: `int32 [N]` (`int64` is also accepted). The class labels are:
   - `0` Downstairs
   - `1` Upstairs
@@ -33,7 +48,7 @@ Both clients read the same NumPy `.npz` files:
   - `4` Sitting
   - `5` Standing
 
-To generate the shards, run `python data/prepare_dataset.py` (see [`data/README.md`](../data/README.md)). It writes these files:
+Shards from before this change have shape `[N, 128]` and are rejected with a message asking you to regenerate them. To generate the shards, run `python data/prepare_dataset.py` (see [`data/README.md`](../data/README.md)). It writes these files:
 
 ```
 data/processed/iid/client_{0..9}.npz
@@ -48,10 +63,24 @@ Run these commands from the repo root:
 
 ```bash
 pip install -r requirements.txt
+python core/build.py                 # C core for the server and the dummy client
+python data/prepare_dataset.py       # [N, 16] shards
+python server/pretrain.py            # baseline v0 -> server/storage/pretrained_v0.bin
 uvicorn server.main:app --host 0.0.0.0 --port 8000
 ```
 
-Use `--host 0.0.0.0` so that phones on the same network can reach the server. Interactive API docs are at `http://localhost:8000/docs`.
+- Use `--host 0.0.0.0` so that phones on the same network can reach the server. Interactive API docs are at `http://localhost:8000/docs`.
+- If you're upgrading from the old 128-input model, reset the server state first (see [`server/README.md`](../server/README.md#2-resetting-state)). Otherwise the server refuses to start.
+
+## Pretrained v0 and fine-tuning
+
+1. The server starts from a pretrained baseline, `v0`, at about 73% accuracy on the held-out test subjects, instead of random weights (about 26%).
+2. Clients sync `v0` and fine-tune it:
+   - Dummy clients and the app's **Dataset (.npz)** mode train on full shards (5 epochs, learning rate 0.05).
+   - The app's **Live Sensor** mode fine-tunes gently on your own labelled recordings (2 epochs, learning rate 0.005). This adapts the model to how you move without erasing what the global model knows.
+3. FedAvg merges the updates into `v1`, `v2`, and so on. The **History** tab shows accuracy and loss for each version.
+
+Starting from a strong `v0`, one round won't always raise test accuracy: it usually stays within about 1–2 points. Sitting and Standing remain the hardest classes to tell apart, because their magnitude signals are almost the same.
 
 ---
 
@@ -174,6 +203,8 @@ Or run it on the device straight from the source: `flutter run`.
 2. In the app, tap **Import .npz**. The button is on the **Train MVP** tab, and on the **Monitor** tab under **Dataset (.npz)**. Then pick one or more files.
 3. The app checks each file's shape and copies it into its own storage (`<app documents>/datasets/`). Imported shards show up in both tabs' dataset menus.
 
+Shards imported before the 16-feature change have shape `[N, 128]`. The app skips them, writes a line to the log, and no longer lists them. Run `python data/prepare_dataset.py` again, push the new files to the phone, and import them again. A new file with the same name (for example `client_0.npz`) replaces the old one.
+
 ### Connect to the local server over Wi-Fi
 
 1. Put the PC and the phone on the same Wi-Fi network.
@@ -212,4 +243,16 @@ The live preset is gentler, so the model adapts to you without losing the global
 
 ### Mixed rounds
 
-Phones and dummy clients can take part in the same round. For example, start two dummy clients and press **Train & Submit Weights** on the phone, so that `MIN_CLIENTS=3` is reached.
+Phones and dummy clients can take part in the same round. With the default `MIN_CLIENTS=3`:
+
+1. Sync the phone (**Connect & Sync**) so it is on the current version.
+2. Start two dummy clients:
+
+   ```bash
+   python client/dummy/dummy_client.py --dataset data/processed/non_iid/client_0.npz --client-id dummy_client_0 &
+   python client/dummy/dummy_client.py --dataset data/processed/non_iid/client_1.npz --client-id dummy_client_1 &
+   ```
+
+3. On the phone, press **Train & Submit Weights**, using either an imported shard or the live replay buffer.
+
+The third submission triggers FedAvg. The phone's round banner shows `1/3`, then `2/3`, and the phone downloads the new version automatically. The 30 s timeout also aggregates a round that has fewer than 3 updates.

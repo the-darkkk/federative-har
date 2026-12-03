@@ -125,6 +125,12 @@ def run_client_round(
         weights_count = meta["weights_count"]
         expected_sha = meta["sha256"]
 
+        if X.ndim != 2 or X.shape[1] != in_dim:
+            raise ValueError(
+                f"{dataset_path}: X has shape {X.shape} but the server model expects "
+                f"[N, {in_dim}] features (regenerate with python data/prepare_dataset.py)"
+            )
+
         # 2. Download Global Weights
         weights_url = "/api/v1/model/latest/weights" if http_client is not None else f"{server_url}/api/v1/model/latest/weights"
         weights_res = client.get(weights_url)

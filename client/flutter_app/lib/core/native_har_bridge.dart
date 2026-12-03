@@ -24,6 +24,9 @@ typedef _FhInitWeightsDart = void Function(
   int seed,
 );
 
+typedef _FhIntGetterC = Int32 Function();
+typedef _FhIntGetterDart = int Function();
+
 typedef _FhPreprocessWindowC = Void Function(
   Pointer<Float> rawXyz,
   Pointer<Float> outFeatures,
@@ -76,10 +79,16 @@ typedef _FhTrainBatchDart = double Function(
 );
 
 class HarConstants {
-  static const int inDim = 128;
+  /// Raw accelerometer samples per window (2.56 s at 50 Hz).
+  static const int windowLen = 128;
+
+  /// Features per window from fh_extract_features_mag (model input size).
+  static const int inDim = 16;
   static const int hidDim = 64;
   static const int outDim = 6;
-  static const int weightsCount = 8646;
+
+  /// 16 * 64 + 64 + 64 * 6 + 6 = 1478 floats (5912 bytes).
+  static const int weightsCount = inDim * hidDim + hidDim + hidDim * outDim + outDim;
   static const int weightsByteSize = weightsCount * 4;
   static const double gravityMs2 = 9.80665;
   static const List<String> classNames = [
@@ -254,6 +263,12 @@ class NativeHarBridge {
   late final _FhPredictDart _predict;
   late final _FhTrainBatchDart _trainBatch;
 
+  /// Feature count reported by the loaded library (fh_feature_dim).
+  late final int featureDim;
+
+  /// Raw window length reported by the loaded library (fh_window_len).
+  late final int windowLen;
+
   NativeHarBridge({String? libraryPath}) {
     _lib = _openLibrary(libraryPath);
     _weightsLen = _lib
@@ -271,6 +286,23 @@ class NativeHarBridge {
     _trainBatch = _lib
         .lookup<NativeFunction<_FhTrainBatchC>>('fh_train_batch')
         .asFunction();
+
+    final _FhIntGetterDart featureDimFn = _lib
+        .lookup<NativeFunction<_FhIntGetterC>>('fh_feature_dim')
+        .asFunction();
+    final _FhIntGetterDart windowLenFn = _lib
+        .lookup<NativeFunction<_FhIntGetterC>>('fh_window_len')
+        .asFunction();
+    featureDim = featureDimFn();
+    windowLen = windowLenFn();
+    if (featureDim != HarConstants.inDim ||
+        windowLen != HarConstants.windowLen) {
+      throw StateError(
+        'Native core reports feature_dim=$featureDim, window_len=$windowLen; '
+        'app expects ${HarConstants.inDim} and ${HarConstants.windowLen}. '
+        'Rebuild libfederative_har.',
+      );
+    }
   }
 
   static DynamicLibrary _openLibrary(String? libraryPath) {
@@ -322,9 +354,11 @@ class NativeHarBridge {
     }
   }
 
+  /// Converts [windowLen] interleaved x/y/z samples into [featureDim]
+  /// invariant features (magnitude + fh_extract_features_mag in C).
   Float32List preprocessWindow(
     List<double> rawXyzInterleaved, {
-    int windowLen = HarConstants.inDim,
+    int windowLen = HarConstants.windowLen,
     double scaleToG = 1.0 / HarConstants.gravityMs2,
   }) {
     if (rawXyzInterleaved.length != windowLen * 3) {
@@ -333,14 +367,14 @@ class NativeHarBridge {
       );
     }
     final inPtr = calloc<Float>(windowLen * 3);
-    final outPtr = calloc<Float>(windowLen);
+    final outPtr = calloc<Float>(featureDim);
     try {
       final inView = inPtr.asTypedList(windowLen * 3);
       for (var i = 0; i < windowLen * 3; i++) {
         inView[i] = rawXyzInterleaved[i];
       }
       _preprocessWindow(inPtr, outPtr, windowLen, scaleToG);
-      return Float32List.fromList(outPtr.asTypedList(windowLen));
+      return Float32List.fromList(outPtr.asTypedList(featureDim));
     } finally {
       calloc.free(inPtr);
       calloc.free(outPtr);

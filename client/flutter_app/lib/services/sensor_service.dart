@@ -12,7 +12,7 @@ import 'package:flutter_app/services/model_manager.dart';
 import 'package:flutter_app/services/step_counter.dart';
 
 class SensorService extends ChangeNotifier {
-  static const int windowSize = HarConstants.inDim; // 128
+  static const int windowSize = HarConstants.windowLen; // 128 raw samples
   static const int stride = 32; // 0.64s @ 50Hz
   static const int defaultRecordingTarget = 20;
 

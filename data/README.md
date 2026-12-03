@@ -22,9 +22,11 @@ Currently configured for the **MotionSense** dataset:
 ## 2. What the Pipeline Does
 `prepare_dataset.py` processes raw trial CSVs into ML-ready inputs:
 - **Windowing:** Sliding window of **128 samples (2.56s)** with a **stride of 64 samples (50% overlap)**.
-- **Feature Extraction:** Calculates orientation-invariant acceleration magnitude:
+- **Magnitude:** Calculates orientation-invariant acceleration magnitude in g:
   $$a_{mag} = \sqrt{x^2 + y^2 + z^2}$$
-  yielding an input shape of `(128,)` (`float32`).
+- **Feature Extraction:** Runs every 128-sample `a_mag` window through the C99 core's `fh_extract_features_mag` (loaded via `ctypes` from `core/build/`, built automatically if missing), producing **16 invariant window statistics** per window. The 16 features are listed in [`core/README.md`](../core/README.md). This yields `X` of shape `[N, 16]` (`float32`).
+  - Because the dataset and the phone (`fh_preprocess_window` on raw x/y/z) call the same C function, their features are identical: on the 180 demo windows the maximum difference is exactly 0.
+  - After changing `core/federative_har.c`, rebuild with `python core/build.py` and rerun this script.
 - **Subject-Wise Holdout Split:**
   - **Train:** Subjects `1..20` (18,296 windows).
   - **Global Test:** Subjects `21..24` (3,569 windows).
@@ -67,9 +69,9 @@ All generated artifacts are ignored by Git via `.gitignore`:
 
 ```text
 data/processed/
-├── metadata.json               # Schema, sample counts, and class balance statistics
-├── centralized_train.npz       # Centralized baseline train set (X: [18296, 128], y: [18296])
-├── global_test.npz             # Unseen holdout test set (X: [3569, 128], y: [3569])
+├── metadata.json               # Schema (feature_dim 16, feature_names), sample counts, class balance
+├── centralized_train.npz       # Centralized train set (X: [18296, 16] float32, y: [18296] int32)
+├── global_test.npz             # Unseen holdout test set (X: [3569, 16] float32, y: [3569] int32)
 ├── iid/
 │   ├── client_0.npz ... client_9.npz
 ├── non_iid/

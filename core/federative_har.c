@@ -68,7 +68,7 @@ static float fh_clampf(float v, float lo, float hi) {
 }
 
 void fh_extract_features_mag(const float* mag_window, float* out_features, int window_len) {
-    memset(out_features, 0, FH_FEATURE_DIM * sizeof(float));
+    memset(out_features, 0, FH_MAG_FEATURE_DIM * sizeof(float));
     if (window_len <= 0) {
         return;
     }
@@ -137,22 +137,121 @@ void fh_extract_features_mag(const float* mag_window, float* out_features, int w
     out_features[15] = fh_autocorr(x, n, mu, var, 25);
 }
 
-void fh_preprocess_window(const float* raw_xyz, float* out_features, int window_len, float scale_to_g) {
-    float stack_mag[512];
-    float* mag = (window_len <= 512) ? stack_mag : (float*)malloc((size_t)window_len * sizeof(float));
+/* 12 gyroscope features from interleaved [wx, wy, wz] (rad/s) and |w|. */
+static void fh_gyro_features(const float* gyro, const float* w, int n, float* out) {
+    double sum = 0.0, sum_sq = 0.0, sx = 0.0, sy = 0.0, sz = 0.0;
+    float mn = w[0];
+    float mx = w[0];
+    for (int i = 0; i < n; i++) {
+        sum += w[i];
+        sum_sq += (double)w[i] * w[i];
+        if (w[i] < mn) mn = w[i];
+        if (w[i] > mx) mx = w[i];
+        sx += (double)gyro[3 * i + 0] * gyro[3 * i + 0];
+        sy += (double)gyro[3 * i + 1] * gyro[3 * i + 1];
+        sz += (double)gyro[3 * i + 2] * gyro[3 * i + 2];
+    }
+    const double mu = sum / n;
+    double m2 = 0.0;
+    for (int i = 0; i < n; i++) {
+        const double d = (double)w[i] - mu;
+        m2 += d * d;
+    }
+    const double var = m2 / n;
+
+    double diff_abs = 0.0;
+    int crossings = 0;
+    for (int i = 0; i + 1 < n; i++) {
+        diff_abs += fabs((double)w[i + 1] - (double)w[i]);
+        if (((double)w[i] - mu) * ((double)w[i + 1] - mu) < 0.0) crossings++;
+    }
+    const int pairs = n - 1;
+
+    out[0] = (float)mu;
+    out[1] = (float)sqrt(var + 1e-8);
+    out[2] = (float)sqrt(sum_sq / n);
+    out[3] = mx;
+    out[4] = mx - mn;
+    out[5] = pairs > 0 ? (float)(diff_abs / pairs) : 0.0f;
+    out[6] = pairs > 0 ? (float)crossings / (float)pairs : 0.0f;
+    out[7] = (float)(sum_sq / n);
+    out[8] = fh_autocorr(w, n, mu, var, 25);
+    out[9] = (float)sqrt(sx / n);
+    out[10] = (float)sqrt(sy / n);
+    out[11] = (float)sqrt(sz / n);
+}
+
+static void fh_magnitudes(const float* xyz, float* mag, int n) {
+    for (int i = 0; i < n; i++) {
+        const float x = xyz[3 * i + 0];
+        const float y = xyz[3 * i + 1];
+        const float z = xyz[3 * i + 2];
+        mag[i] = sqrtf(x * x + y * y + z * z);
+    }
+}
+
+void fh_extract_features_imu(const float* accel_xyz_g, const float* gyro_xyz_rads, float* out_features, int window_len) {
+    memset(out_features, 0, FH_FEATURE_DIM * sizeof(float));
+    if (window_len <= 0) {
+        return;
+    }
+    const int n = window_len;
+    float stack_mag[FH_MAX_STACK_WINDOW];
+    float* mag = (n <= FH_MAX_STACK_WINDOW) ? stack_mag : (float*)malloc((size_t)n * sizeof(float));
     if (mag == NULL) {
+        return;
+    }
+
+    /* 0..15: accelerometer magnitude statistics */
+    fh_magnitudes(accel_xyz_g, mag, n);
+    fh_extract_features_mag(mag, out_features, n);
+
+    /* 16..18: unit gravity direction from the per-axis window means */
+    double ax = 0.0, ay = 0.0, az = 0.0;
+    for (int i = 0; i < n; i++) {
+        ax += accel_xyz_g[3 * i + 0];
+        ay += accel_xyz_g[3 * i + 1];
+        az += accel_xyz_g[3 * i + 2];
+    }
+    const float mx = (float)(ax / n);
+    const float my = (float)(ay / n);
+    const float mz = (float)(az / n);
+    const float g_norm = sqrtf(mx * mx + my * my + mz * mz) + 1e-8f;
+    out_features[16] = mx / g_norm;
+    out_features[17] = my / g_norm;
+    out_features[18] = mz / g_norm;
+
+    /* 19..30: gyroscope statistics */
+    fh_magnitudes(gyro_xyz_rads, mag, n);
+    fh_gyro_features(gyro_xyz_rads, mag, n, out_features + FH_MAG_FEATURE_DIM + 3);
+
+    if (mag != stack_mag) {
+        free(mag);
+    }
+}
+
+void fh_preprocess_imu_window(const float* raw_accel_xyz, const float* raw_gyro_xyz, float* out_features, int window_len,
+                              float accel_scale_to_g, float gyro_scale_to_rads) {
+    if (window_len <= 0) {
         memset(out_features, 0, FH_FEATURE_DIM * sizeof(float));
         return;
     }
-    for (int i = 0; i < window_len; i++) {
-        float x = raw_xyz[3 * i + 0] * scale_to_g;
-        float y = raw_xyz[3 * i + 1] * scale_to_g;
-        float z = raw_xyz[3 * i + 2] * scale_to_g;
-        mag[i] = sqrtf(x * x + y * y + z * z);
+    const size_t count = (size_t)window_len * 3;
+    float stack_buf[2 * 3 * FH_MAX_STACK_WINDOW];
+    float* buf = (window_len <= FH_MAX_STACK_WINDOW) ? stack_buf : (float*)malloc(2 * count * sizeof(float));
+    if (buf == NULL) {
+        memset(out_features, 0, FH_FEATURE_DIM * sizeof(float));
+        return;
     }
-    fh_extract_features_mag(mag, out_features, window_len);
-    if (mag != stack_mag) {
-        free(mag);
+    float* accel = buf;
+    float* gyro = buf + count;
+    for (size_t i = 0; i < count; i++) {
+        accel[i] = raw_accel_xyz[i] * accel_scale_to_g;
+        gyro[i] = raw_gyro_xyz[i] * gyro_scale_to_rads;
+    }
+    fh_extract_features_imu(accel, gyro, out_features, window_len);
+    if (buf != stack_buf) {
+        free(buf);
     }
 }
 

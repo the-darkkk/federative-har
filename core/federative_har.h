@@ -23,16 +23,20 @@ EXPORT int fh_weights_len(int in_dim, int hid_dim, int out_dim);
  */
 EXPORT void fh_init_weights(float* weights, int in_dim, int hid_dim, int out_dim, unsigned int seed);
 
-/* Raw window length (2.56 s at 50 Hz) and extracted feature count. */
+/* Raw window length (2.56 s at 50 Hz) and model input feature count. */
 #define FH_WINDOW_LEN 128
-#define FH_FEATURE_DIM 16
+#define FH_FEATURE_DIM 31
+/* Accelerometer-magnitude block written by fh_extract_features_mag. */
+#define FH_MAG_FEATURE_DIM 16
+/* Windows up to this length use stack scratch buffers; longer ones use the heap. */
+#define FH_MAX_STACK_WINDOW 512
 
 EXPORT int fh_window_len(void);
 EXPORT int fh_feature_dim(void);
 
 /**
- * Extracts FH_FEATURE_DIM orientation-invariant features from window_len
- * gravity-normalized magnitude samples (g units):
+ * Writes FH_MAG_FEATURE_DIM (16) features from window_len accelerometer
+ * magnitude samples (g units):
  *  0 mean, 1 std, 2 RMS, 3 min, 4 max, 5 range, 6 mean abs deviation,
  *  7 0.2*skewness, 8 0.1*excess kurtosis, 9 mean |diff|, 10 max |diff|,
  *  11 RMS diff, 12 mean-crossing rate, 13 mean (x-1)^2,
@@ -42,11 +46,23 @@ EXPORT int fh_feature_dim(void);
 EXPORT void fh_extract_features_mag(const float* mag_window, float* out_features, int window_len);
 
 /**
- * Converts interleaved 3-axis samples [x0, y0, z0, x1, ...] (length 3 * window_len)
- * to magnitudes sqrtf(x*x + y*y + z*z) * scale_to_g, then writes FH_FEATURE_DIM
- * features via fh_extract_features_mag into out_features.
+ * Writes FH_FEATURE_DIM (31) features from synchronized interleaved
+ * accelerometer [ax0, ay0, az0, ax1, ...] (g) and gyroscope [wx0, wy0, wz0, ...]
+ * (rad/s) windows, each 3 * window_len floats:
+ *  0..15  fh_extract_features_mag(|a|)
+ *  16..18 unit gravity direction mean(a) / (|mean(a)| + 1e-8)
+ *  19 mean |w|, 20 std |w|, 21 RMS |w|, 22 max |w|, 23 range |w|,
+ *  24 mean |diff |w||, 25 mean-crossing rate |w|, 26 mean |w|^2,
+ *  27 lag-25 autocorrelation |w|, 28..30 RMS of wx, wy, wz.
  */
-EXPORT void fh_preprocess_window(const float* raw_xyz, float* out_features, int window_len, float scale_to_g);
+EXPORT void fh_extract_features_imu(const float* accel_xyz_g, const float* gyro_xyz_rads, float* out_features, int window_len);
+
+/**
+ * Scales raw interleaved accelerometer and gyroscope samples (e.g. 1/9.80665
+ * for m/s^2 -> g, 1.0 for rad/s) and calls fh_extract_features_imu.
+ */
+EXPORT void fh_preprocess_imu_window(const float* raw_accel_xyz, const float* raw_gyro_xyz, float* out_features, int window_len,
+                                     float accel_scale_to_g, float gyro_scale_to_rads);
 
 /**
  * Forward inference pass: Linear(in_dim -> hid_dim) -> ReLU -> Linear(hid_dim -> out_dim) -> stable Softmax.

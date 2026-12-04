@@ -5,7 +5,7 @@ Two federated learning clients talk to the FastAPI server (`server/`, port `8000
 | Client | Platform | Data sources |
 |---|---|---|
 | [`dummy/`](dummy/) | Desktop Python | `.npz` shards only |
-| [`flutter_app/`](flutter_app/) | Android (ARM64) | `.npz` shards and live 50 Hz accelerometer |
+| [`flutter_app/`](flutter_app/) | Android (ARM64) | `.npz` shards and live 50 Hz accelerometer + gyroscope (6-axis IMU) |
 
 Both clients compile the same C99 source, [`core/federative_har.c`](../core/federative_har.c). Feature extraction, prediction and training (`fh_train_batch`) therefore run the same math on a PC and on a phone, so the server can average weights from either client.
 
@@ -22,24 +22,34 @@ The server runs FedAvg once `MIN_CLIENTS` submissions arrive (default `3`), or w
 
 ## From sensor stream to model input
 
-The model doesn't see raw samples. It sees 16 numbers that summarise a 2.56 s window:
+The model doesn't see raw samples. It sees 31 numbers that summarise a 2.56 s window of both motion sensors:
 
 ```
-50 Hz accelerometer (x, y, z) --> 128-sample window --> a_mag = sqrt(x^2 + y^2 + z^2) in g --> 16 features --> MLP 16 -> 64 -> 6
-                                                       \------------ inside libfederative_har.so -----------/
+50 Hz accelerometer (x, y, z) --+
+                                +--> 128 synchronized samples --> 31 features --> MLP 31 -> 64 -> 6
+50 Hz gyroscope     (x, y, z) --+                       \--- inside libfederative_har.so ---/
 ```
 
-- **On the phone:** the app keeps a buffer of the last 128 samples. Every 32 samples (0.64 s) it calls `fh_preprocess_window`, which computes the magnitudes and passes them to `fh_extract_features_mag`. The 16 features include mean, std, min and max, jerk, mean-crossing rate and lag-1 / lag-25 autocorrelation; the full list is in [`core/README.md`](../core/README.md).
-- **In the dataset:** `data/prepare_dataset.py` runs every MotionSense window through the same `fh_extract_features_mag`. That's why the `.npz` shards have shape `[N, 16]`. Features from the dataset and from the phone path are bit-identical for the same window.
-- **Monitor tab:** it still shows the raw `X`, `Y`, `Z` (m/s²) and `|a|` (g) readings. Only inference and the replay buffer use the 16-float feature vectors.
+The 31 features come in three groups (full list in [`core/README.md`](../core/README.md)):
 
-The model has **1478 `float32` weights, which is 5912 bytes**.
+| Features | Sensor | What they capture |
+|---|---|---|
+| 0–15 | accelerometer magnitude | how hard and how rhythmically you move: mean, std, jerk, cadence |
+| 16–18 | accelerometer direction | which way gravity points in the phone, i.e. how the phone is tilted. This is what separates Sitting (thigh horizontal) from Standing (thigh vertical) |
+| 19–30 | gyroscope | how fast the phone rotates, overall and per axis |
+
+- **On the phone:** the app subscribes to both `accelerometerEventStream` and `gyroscopeEventStream` at 20 ms (50 Hz). Each accelerometer event adds one sample to a 128-sample buffer, paired with the latest gyroscope reading. Until the first gyroscope event arrives, the gyroscope values are `0.0`, so inference starts right away. Every 32 samples (0.64 s) the app calls `fh_preprocess_imu_window`.
+- **Units and sign:** Android reports the accelerometer in m/s² with the opposite sign to the iPhones that recorded MotionSense. The app passes `-1 / 9.80665` as the accelerometer scale, which converts to g and flips the sign so the tilt features match the training data. The gyroscope is already in rad/s with the same sign on both platforms (scale `1.0`).
+- **In the dataset:** `data/prepare_dataset.py` runs every synchronized MotionSense window through the same C function, `fh_extract_features_imu`. That's why the `.npz` shards have shape `[N, 31]`.
+- **Monitor tab:** it shows the raw accelerometer `X`, `Y`, `Z` (m/s²) and `|a|` (g), and the gyroscope `X`, `Y`, `Z` and `|w|` (rad/s). Inference and the replay buffer use the 31-float feature vectors. If the phone has no gyroscope, the card says so and the rotation features stay `0`.
+
+The model has **2438 `float32` weights, which is 9752 bytes**.
 
 ## Dataset format
 
 Both clients read the same NumPy `.npz` files:
 
-- `X`: `float32 [N, 16]`. One row holds the 16 features of one 2.56 s window.
+- `X`: `float32 [N, 31]`. One row holds the 31 features of one 2.56 s window.
 - `y`: `int32 [N]` (`int64` is also accepted). The class labels are:
   - `0` Downstairs
   - `1` Upstairs
@@ -48,7 +58,7 @@ Both clients read the same NumPy `.npz` files:
   - `4` Sitting
   - `5` Standing
 
-Shards from before this change have shape `[N, 128]` and are rejected with a message asking you to regenerate them. To generate the shards, run `python data/prepare_dataset.py` (see [`data/README.md`](../data/README.md)). It writes these files:
+Shards from earlier stages have shape `[N, 16]` or `[N, 128]` and are rejected with a message asking you to regenerate them. To generate the shards, run `python data/prepare_dataset.py` (see [`data/README.md`](../data/README.md)). It writes these files:
 
 ```
 data/processed/iid/client_{0..9}.npz
@@ -64,23 +74,23 @@ Run these commands from the repo root:
 ```bash
 pip install -r requirements.txt
 python core/build.py                 # C core for the server and the dummy client
-python data/prepare_dataset.py       # [N, 16] shards
+python data/prepare_dataset.py       # [N, 31] shards
 python server/pretrain.py            # baseline v0 -> server/storage/pretrained_v0.bin
 uvicorn server.main:app --host 0.0.0.0 --port 8000
 ```
 
 - Use `--host 0.0.0.0` so that phones on the same network can reach the server. Interactive API docs are at `http://localhost:8000/docs`.
-- If you're upgrading from the old 128-input model, reset the server state first (see [`server/README.md`](../server/README.md#2-resetting-state)). Otherwise the server refuses to start.
+- If you're upgrading from the 16-feature model (Stage 4.5) or older, reset the server state first (see [`server/README.md`](../server/README.md#2-resetting-state)). Otherwise the server refuses to start.
 
 ## Pretrained v0 and fine-tuning
 
-1. The server starts from a pretrained baseline, `v0`, at about 73% accuracy on the held-out test subjects, instead of random weights (about 26%).
+1. The server starts from a pretrained baseline, `v0`, at about 90% accuracy on the held-out test subjects, instead of random weights (about 26%).
 2. Clients sync `v0` and fine-tune it:
    - Dummy clients and the app's **Dataset (.npz)** mode train on full shards (5 epochs, learning rate 0.05).
    - The app's **Live Sensor** mode fine-tunes gently on your own labelled recordings (2 epochs, learning rate 0.005). This adapts the model to how you move without erasing what the global model knows.
 3. FedAvg merges the updates into `v1`, `v2`, and so on. The **History** tab shows accuracy and loss for each version.
 
-Starting from a strong `v0`, one round won't always raise test accuracy: it usually stays within about 1–2 points. Sitting and Standing remain the hardest classes to tell apart, because their magnitude signals are almost the same.
+Starting from a strong `v0`, one round won't always raise test accuracy: it usually stays within about 1–2 points. With the gyroscope and tilt features, Sitting and Standing are no longer a problem on the test subjects. Most remaining errors are Walking windows predicted as Upstairs.
 
 ---
 
@@ -203,7 +213,13 @@ Or run it on the device straight from the source: `flutter run`.
 2. In the app, tap **Import .npz**. The button is on the **Train MVP** tab, and on the **Monitor** tab under **Dataset (.npz)**. Then pick one or more files.
 3. The app checks each file's shape and copies it into its own storage (`<app documents>/datasets/`). Imported shards show up in both tabs' dataset menus.
 
-Shards imported before the 16-feature change have shape `[N, 128]`. The app skips them, writes a line to the log, and no longer lists them. Run `python data/prepare_dataset.py` again, push the new files to the phone, and import them again. A new file with the same name (for example `client_0.npz`) replaces the old one.
+Shards imported before the 6-axis change have shape `[N, 16]` (or `[N, 128]` from older stages). The app skips them, writes a line to the log, and no longer lists them. To replace them:
+
+1. Run `python data/prepare_dataset.py` again on the PC.
+2. Push the new files to the phone (`adb push` as above).
+3. Import them again. A new file with the same name (for example `client_0.npz`) replaces the old one.
+
+After installing the new APK, also tap **Connect & Sync**. The app discards its stored 1478-float model, because the size no longer matches, and downloads the 2438-float `v0`.
 
 ### Connect to the local server over Wi-Fi
 
@@ -240,6 +256,20 @@ You need recordings of at least 2 different activities before **Train & Submit W
 | Live | 2 | 0.005 |
 
 The live preset is gentler, so the model adapts to you without losing the global model's knowledge.
+
+### Phone placement, and Sitting vs Standing
+
+MotionSense was recorded with the phone in a front trouser pocket. The tilt features (16–18) describe that placement: for Sitting the thigh, and the phone, is roughly horizontal, and for Standing it is vertical. For the best out-of-the-box predictions, carry the Pixel the same way, in a front trouser pocket.
+
+If you hold the phone in your hand instead, the tilt no longer follows your thigh, and the pretrained model can confuse Sitting and Standing. Fine-tune it for in-hand use:
+
+1. On **Train MVP**, select **Live Sensor**.
+2. Hold the phone the way you normally do and record **Sitting** (20 windows) while seated.
+3. Record **Standing** (20 windows) while standing, holding the phone the same way.
+4. Optionally record **Walking** too, so the replay buffer has more than the two static classes.
+5. Tap **Train & Submit Weights** with the live preset (2 epochs, learning rate 0.005).
+
+Keep the grip consistent between recordings: the model learns the phone's angle, so recording Sitting with the screen facing you and Standing with the phone flat teaches it the wrong cue. The live buffer keeps the 30 newest windows per class, so you can record again to correct a bad session.
 
 ### Mixed rounds
 

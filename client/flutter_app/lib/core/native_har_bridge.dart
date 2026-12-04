@@ -27,17 +27,21 @@ typedef _FhInitWeightsDart = void Function(
 typedef _FhIntGetterC = Int32 Function();
 typedef _FhIntGetterDart = int Function();
 
-typedef _FhPreprocessWindowC = Void Function(
-  Pointer<Float> rawXyz,
+typedef _FhPreprocessImuWindowC = Void Function(
+  Pointer<Float> rawAccelXyz,
+  Pointer<Float> rawGyroXyz,
   Pointer<Float> outFeatures,
   Int32 windowLen,
-  Float scaleToG,
+  Float accelScaleToG,
+  Float gyroScaleToRads,
 );
-typedef _FhPreprocessWindowDart = void Function(
-  Pointer<Float> rawXyz,
+typedef _FhPreprocessImuWindowDart = void Function(
+  Pointer<Float> rawAccelXyz,
+  Pointer<Float> rawGyroXyz,
   Pointer<Float> outFeatures,
   int windowLen,
-  double scaleToG,
+  double accelScaleToG,
+  double gyroScaleToRads,
 );
 
 typedef _FhPredictC = Void Function(
@@ -79,18 +83,28 @@ typedef _FhTrainBatchDart = double Function(
 );
 
 class HarConstants {
-  /// Raw accelerometer samples per window (2.56 s at 50 Hz).
+  /// Synchronized accelerometer + gyroscope samples per window (2.56 s at 50 Hz).
   static const int windowLen = 128;
 
-  /// Features per window from fh_extract_features_mag (model input size).
-  static const int inDim = 16;
+  /// Features per window from fh_extract_features_imu (model input size):
+  /// 16 |a| statistics, 3 gravity direction, 12 gyroscope.
+  static const int inDim = 31;
   static const int hidDim = 64;
   static const int outDim = 6;
 
-  /// 16 * 64 + 64 + 64 * 6 + 6 = 1478 floats (5912 bytes).
+  /// 31 * 64 + 64 + 64 * 6 + 6 = 2438 floats (9752 bytes).
   static const int weightsCount = inDim * hidDim + hidDim + hidDim * outDim + outDim;
   static const int weightsByteSize = weightsCount * 4;
   static const double gravityMs2 = 9.80665;
+
+  /// Android m/s^2 -> g in the iOS sign convention of the MotionSense
+  /// training data. Android reports +9.81 on z for a phone lying face up,
+  /// iOS (and the dataset) reports -1 g, so the sign is flipped. Only the
+  /// gravity-direction features (16..18) depend on it.
+  static const double androidAccelScaleToG = -1.0 / gravityMs2;
+
+  /// sensors_plus reports the gyroscope in rad/s, same axes and sign as iOS.
+  static const double gyroScaleToRads = 1.0;
   static const List<String> classNames = [
     'Downstairs',
     'Upstairs',
@@ -259,7 +273,7 @@ class NativeHarBridge {
   late final DynamicLibrary _lib;
   late final _FhWeightsLenDart _weightsLen;
   late final _FhInitWeightsDart _initWeights;
-  late final _FhPreprocessWindowDart _preprocessWindow;
+  late final _FhPreprocessImuWindowDart _preprocessImuWindow;
   late final _FhPredictDart _predict;
   late final _FhTrainBatchDart _trainBatch;
 
@@ -277,8 +291,10 @@ class NativeHarBridge {
     _initWeights = _lib
         .lookup<NativeFunction<_FhInitWeightsC>>('fh_init_weights')
         .asFunction();
-    _preprocessWindow = _lib
-        .lookup<NativeFunction<_FhPreprocessWindowC>>('fh_preprocess_window')
+    _preprocessImuWindow = _lib
+        .lookup<NativeFunction<_FhPreprocessImuWindowC>>(
+          'fh_preprocess_imu_window',
+        )
         .asFunction();
     _predict = _lib
         .lookup<NativeFunction<_FhPredictC>>('fh_predict')
@@ -354,29 +370,41 @@ class NativeHarBridge {
     }
   }
 
-  /// Converts [windowLen] interleaved x/y/z samples into [featureDim]
-  /// invariant features (magnitude + fh_extract_features_mag in C).
-  Float32List preprocessWindow(
-    List<double> rawXyzInterleaved, {
+  /// Converts [windowLen] synchronized interleaved accelerometer and
+  /// gyroscope samples ([x0, y0, z0, x1, ...]) into [featureDim] features
+  /// via fh_preprocess_imu_window in C.
+  Float32List preprocessImuWindow(
+    List<double> rawAccelXyz,
+    List<double> rawGyroXyz, {
     int windowLen = HarConstants.windowLen,
-    double scaleToG = 1.0 / HarConstants.gravityMs2,
+    double accelScaleToG = HarConstants.androidAccelScaleToG,
+    double gyroScaleToRads = HarConstants.gyroScaleToRads,
   }) {
-    if (rawXyzInterleaved.length != windowLen * 3) {
+    final count = windowLen * 3;
+    if (rawAccelXyz.length != count || rawGyroXyz.length != count) {
       throw ArgumentError(
-        'Expected ${windowLen * 3} floats, got ${rawXyzInterleaved.length}',
+        'Expected $count accel and $count gyro floats, got '
+        '${rawAccelXyz.length} and ${rawGyroXyz.length}',
       );
     }
-    final inPtr = calloc<Float>(windowLen * 3);
+    final accelPtr = calloc<Float>(count);
+    final gyroPtr = calloc<Float>(count);
     final outPtr = calloc<Float>(featureDim);
     try {
-      final inView = inPtr.asTypedList(windowLen * 3);
-      for (var i = 0; i < windowLen * 3; i++) {
-        inView[i] = rawXyzInterleaved[i];
-      }
-      _preprocessWindow(inPtr, outPtr, windowLen, scaleToG);
+      accelPtr.asTypedList(count).setAll(0, rawAccelXyz);
+      gyroPtr.asTypedList(count).setAll(0, rawGyroXyz);
+      _preprocessImuWindow(
+        accelPtr,
+        gyroPtr,
+        outPtr,
+        windowLen,
+        accelScaleToG,
+        gyroScaleToRads,
+      );
       return Float32List.fromList(outPtr.asTypedList(featureDim));
     } finally {
-      calloc.free(inPtr);
+      calloc.free(accelPtr);
+      calloc.free(gyroPtr);
       calloc.free(outPtr);
     }
   }

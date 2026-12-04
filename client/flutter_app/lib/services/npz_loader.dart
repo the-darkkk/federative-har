@@ -47,7 +47,7 @@ class NpzLoader {
     const dim = HarConstants.inDim;
     if (xParsed.shape.length != 2 || xParsed.shape[1] != dim) {
       throw FormatException(
-        'Expected X shape [N, $dim] (16 window features), got ${xParsed.shape}. '
+        'Expected X shape [N, $dim] (31 IMU window features), got ${xParsed.shape}. '
         'Regenerate shards with data/prepare_dataset.py.',
       );
     }

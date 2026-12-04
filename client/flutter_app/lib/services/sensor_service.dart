@@ -12,7 +12,7 @@ import 'package:flutter_app/services/model_manager.dart';
 import 'package:flutter_app/services/step_counter.dart';
 
 class SensorService extends ChangeNotifier {
-  static const int windowSize = HarConstants.windowLen; // 128 raw samples
+  static const int windowSize = HarConstants.windowLen; // 128 synchronized samples
   static const int stride = 32; // 0.64s @ 50Hz
   static const int defaultRecordingTarget = 20;
 
@@ -21,17 +21,29 @@ class SensorService extends ChangeNotifier {
   final CommLogger logger;
   final LiveReplayBuffer replayBuffer;
 
+  /// One entry per accelerometer event: [ax, ay, az, gx, gy, gz]. The
+  /// accelerometer drives the 50 Hz clock and each sample is paired with the
+  /// latest gyroscope reading, so both sensors stay aligned sample by sample.
   final ListQueue<List<double>> _ringBuffer = ListQueue<List<double>>(windowSize + 4);
   final StepCounter _stepCounter = StepCounter();
 
   StreamSubscription<AccelerometerEvent>? _sub;
+  StreamSubscription<GyroscopeEvent>? _gyroSub;
   bool _isStreaming = false;
   String? _sensorError;
+  String? _gyroError;
+  bool _gyroSeen = false;
 
   double _x = 0.0;
   double _y = 0.0;
   double _z = 0.0;
   double _magnitudeG = 0.0;
+
+  // Latest gyroscope reading in rad/s. Stays 0.0 until the first gyro event
+  // so inference never blocks on a sensor that starts slightly later.
+  double _gx = 0.0;
+  double _gy = 0.0;
+  double _gz = 0.0;
 
   int _samplesSinceInfer = 0;
   DateTime _lastUiNotify = DateTime.fromMillisecondsSinceEpoch(0);
@@ -59,6 +71,12 @@ class SensorService extends ChangeNotifier {
   double get y => _y;
   double get z => _z;
   double get magnitudeG => _magnitudeG;
+  double get gx => _gx;
+  double get gy => _gy;
+  double get gz => _gz;
+  double get gyroMagnitude => sqrt(_gx * _gx + _gy * _gy + _gz * _gz);
+  bool get gyroSeen => _gyroSeen;
+  String? get gyroError => _gyroError;
   int get predictedIndex => _predictedIndex;
   String get predictedLabel =>
       (_predictedIndex >= 0 && _predictedIndex < HarConstants.classNames.length)
@@ -94,14 +112,44 @@ class SensorService extends ChangeNotifier {
       _isStreaming = false;
       logger.log('Failed to start accelerometer: $e');
       notifyListeners();
+      return;
+    }
+    _startGyroscope();
+  }
+
+  void _startGyroscope() {
+    _gyroError = null;
+    try {
+      _gyroSub = gyroscopeEventStream(
+        samplingPeriod: const Duration(milliseconds: 20),
+      ).listen(
+        _onGyroEvent,
+        onError: (Object err) {
+          _gyroError = err.toString();
+          logger.log('Gyroscope stream error: $err (rotation features stay 0)');
+          notifyListeners();
+        },
+      );
+    } catch (e) {
+      _gyroError = e.toString();
+      logger.log('Failed to start gyroscope: $e (rotation features stay 0)');
     }
   }
 
   void stop() {
     _sub?.cancel();
     _sub = null;
+    _gyroSub?.cancel();
+    _gyroSub = null;
     _isStreaming = false;
     notifyListeners();
+  }
+
+  void _onGyroEvent(GyroscopeEvent event) {
+    _gx = event.x;
+    _gy = event.y;
+    _gz = event.z;
+    _gyroSeen = true;
   }
 
   /// Records the next [targetWindows] live windows into [replayBuffer] under
@@ -150,7 +198,7 @@ class SensorService extends ChangeNotifier {
     if (_ringBuffer.length >= windowSize) {
       _ringBuffer.removeFirst();
     }
-    _ringBuffer.addLast([_x, _y, _z]);
+    _ringBuffer.addLast([_x, _y, _z, _gx, _gy, _gz]);
     _samplesSinceInfer++;
     if (_isRecording) _samplesSinceRecordStart++;
 
@@ -169,18 +217,23 @@ class SensorService extends ChangeNotifier {
   }
 
   void _runInference() {
-    final rawInterleaved = List<double>.filled(windowSize * 3, 0.0);
+    final accel = List<double>.filled(windowSize * 3, 0.0);
+    final gyro = List<double>.filled(windowSize * 3, 0.0);
     var idx = 0;
     for (final sample in _ringBuffer) {
-      rawInterleaved[idx++] = sample[0];
-      rawInterleaved[idx++] = sample[1];
-      rawInterleaved[idx++] = sample[2];
+      accel[idx] = sample[0];
+      accel[idx + 1] = sample[1];
+      accel[idx + 2] = sample[2];
+      gyro[idx] = sample[3];
+      gyro[idx + 1] = sample[4];
+      gyro[idx + 2] = sample[5];
+      idx += 3;
     }
 
-    final features = bridge.preprocessWindow(
-      rawInterleaved,
+    final features = bridge.preprocessImuWindow(
+      accel,
+      gyro,
       windowLen: windowSize,
-      scaleToG: 1.0 / HarConstants.gravityMs2,
     );
 
     if (_isRecording && _samplesSinceRecordStart >= windowSize) {
@@ -208,6 +261,7 @@ class SensorService extends ChangeNotifier {
   @override
   void dispose() {
     _sub?.cancel();
+    _gyroSub?.cancel();
     super.dispose();
   }
 }

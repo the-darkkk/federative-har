@@ -12,9 +12,9 @@ from server.database import SessionLocal, init_db, reset_db_engine
 from server.main import app
 from server.round_manager import round_manager
 
-IN_DIM = 16
-WEIGHTS_COUNT = 1478  # 16*64 + 64 + 64*6 + 6
-WEIGHTS_BYTES = WEIGHTS_COUNT * 4  # 5912
+IN_DIM = 31
+WEIGHTS_COUNT = 2438  # 31*64 + 64 + 64*6 + 6
+WEIGHTS_BYTES = WEIGHTS_COUNT * 4  # 9752
 
 
 @pytest.fixture

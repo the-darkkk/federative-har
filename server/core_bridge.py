@@ -62,14 +62,26 @@ def get_core_lib():
     ]
     lib.fh_extract_features_mag.restype = None
 
-    # 3. void fh_preprocess_window(const float* raw_xyz, float* out_features, int window_len, float scale_to_g)
-    lib.fh_preprocess_window.argtypes = [
+    # 3. void fh_extract_features_imu(const float* accel_xyz_g, const float* gyro_xyz_rads, float* out, int window_len)
+    lib.fh_extract_features_imu.argtypes = [
+        np.ctypeslib.ndpointer(dtype=np.float32, ndim=1, flags="C_CONTIGUOUS"),
+        np.ctypeslib.ndpointer(dtype=np.float32, ndim=1, flags="C_CONTIGUOUS"),
+        np.ctypeslib.ndpointer(dtype=np.float32, ndim=1, flags="C_CONTIGUOUS, WRITEABLE"),
+        ctypes.c_int,
+    ]
+    lib.fh_extract_features_imu.restype = None
+
+    # void fh_preprocess_imu_window(const float* raw_accel, const float* raw_gyro, float* out, int window_len,
+    #                               float accel_scale_to_g, float gyro_scale_to_rads)
+    lib.fh_preprocess_imu_window.argtypes = [
+        np.ctypeslib.ndpointer(dtype=np.float32, ndim=1, flags="C_CONTIGUOUS"),
         np.ctypeslib.ndpointer(dtype=np.float32, ndim=1, flags="C_CONTIGUOUS"),
         np.ctypeslib.ndpointer(dtype=np.float32, ndim=1, flags="C_CONTIGUOUS, WRITEABLE"),
         ctypes.c_int,
         ctypes.c_float,
+        ctypes.c_float,
     ]
-    lib.fh_preprocess_window.restype = None
+    lib.fh_preprocess_imu_window.restype = None
 
     # 4. void fh_predict(const float* weights, const float* features, float* probs_out, int in_dim, int hid_dim, int out_dim)
     lib.fh_predict.argtypes = [
@@ -114,7 +126,7 @@ def weights_count(
     hid_dim: int = config.HID_DIM,
     out_dim: int = config.OUT_DIM,
 ) -> int:
-    """Parameter count as computed by the C core (1478 for 16 -> 64 -> 6)."""
+    """Parameter count as computed by the C core (2438 for 31 -> 64 -> 6)."""
     return get_core_lib().fh_weights_len(in_dim, hid_dim, out_dim)
 
 

@@ -2,7 +2,7 @@
 
 A desktop client that stands in for a phone. It trains with the C99 core (`federative_har.dll` / `libfederative_har.so`) and talks to the server over its REST API.
 
-The client reads the model dimensions from `GET /api/v1/model/latest`, currently `in_dim=16` and `weights_count=1478` (5912 bytes), so nothing is hardcoded. It trains on `.npz` shards with `X [N, 16]`, which are the 16 window features from `data/prepare_dataset.py`. If a shard's width doesn't match the server's `in_dim`, for example an old `[N, 128]` shard, the client stops with an error asking you to regenerate it.
+The client reads the model dimensions from `GET /api/v1/model/latest`, currently `in_dim=31` and `weights_count=2438` (9752 bytes), so nothing is hardcoded. It trains on `.npz` shards with `X [N, 31]`, which are the 31 accelerometer + gyroscope window features from `data/prepare_dataset.py`. If a shard's width doesn't match the server's `in_dim`, for example an old `[N, 16]` shard, the client stops with an error asking you to regenerate it.
 
 ---
 

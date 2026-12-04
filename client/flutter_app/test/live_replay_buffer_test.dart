@@ -4,7 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:flutter_app/services/live_replay_buffer.dart';
 
-Float32List _window(double v) => Float32List(16)..fillRange(0, 16, v);
+Float32List _window(double v) => Float32List(31)..fillRange(0, 31, v);
 
 void main() {
   test('per-class FIFO eviction and counts', () {
@@ -23,7 +23,7 @@ void main() {
     final batch = b.buildShuffledBatch();
     final firstValues = <double>{
       for (var i = 0; i < batch.numSamples; i++)
-        if (batch.labels[i] == 4) batch.flatX[i * 16],
+        if (batch.labels[i] == 4) batch.flatX[i * 31],
     };
     expect(firstValues.contains(0.0), isFalse); // oldest windows evicted
     expect(firstValues.contains(34.0), isTrue);
@@ -46,9 +46,9 @@ void main() {
     expect(a1.flatX, a2.flatX);
     expect(a1.labels, a2.labels);
     for (var i = 0; i < a1.numSamples; i++) {
-      final v = a1.flatX[i * 16];
+      final v = a1.flatX[i * 31];
       expect(a1.labels[i], v >= 500 ? 5 : 0);
-      expect(a1.flatX[i * 16 + 15], v);
+      expect(a1.flatX[i * 31 + 30], v);
     }
 
     b.clearClass(5);

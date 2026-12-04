@@ -1,15 +1,16 @@
-"""MotionSense Accelerometer Dataset Preparation Pipeline for Federated HAR.
+"""MotionSense 6-axis IMU Dataset Preparation Pipeline for Federated HAR.
 
-Processes raw MotionSense accelerometer CSVs into standardized ML-ready datasets:
+Processes raw MotionSense accelerometer (B, g) and gyroscope (C, rad/s) CSVs
+into standardized ML-ready datasets:
 - Sample rate: 50 Hz
-- Window size: 128 samples (2.56s), 50% overlap (stride 64)
+- Window size: 128 synchronized samples (2.56s), 50% overlap (stride 64)
 - Activity classes (0..5): dws (0), ups (1), wlk (2), jog (3), sit (4), std (5)
-- Magnitude: orientation-invariant a_mag = sqrt(x^2 + y^2 + z^2) (g units)
-- Features: 16 window statistics per a_mag window, computed by the C99 core
-  (core/federative_har.c: fh_extract_features_mag) so data and devices match
+- Features: 31 per window (16 |a| statistics, 3 gravity direction, 12 gyroscope),
+  computed by the C99 core (core/federative_har.c: fh_extract_features_imu) so
+  data and devices match
 - Subject holdout: Subjects 1..20 for train, 21..24 for global test
 - Partitions: Centralized, 10-client IID, 10-client Non-IID (2 subjects/client)
-- Mobile Demo Bundle: 180 balanced raw 3-axis windows (30/class) rounded to 4 decimals
+- Mobile Demo Bundle: 180 balanced raw accel + gyro windows (30/class) rounded to 4 decimals
 """
 
 import argparse
@@ -52,13 +53,19 @@ WINDOW_SIZE = 128
 STRIDE = 64
 RANDOM_SEED = 42
 
-FEATURE_DIM = 16
+FEATURE_DIM = 31
 FEATURE_NAMES = [
-    "mean", "std", "rms", "min", "max", "range", "mean_abs_dev",
-    "skewness_x0.2", "excess_kurtosis_x0.1", "mean_abs_diff", "max_abs_diff",
-    "rms_diff", "mean_crossing_rate", "energy_around_1g",
-    "autocorr_lag1", "autocorr_lag25",
+    "acc_mag_mean", "acc_mag_std", "acc_mag_rms", "acc_mag_min", "acc_mag_max", "acc_mag_range",
+    "acc_mag_mean_abs_dev", "acc_mag_skewness_x0.2", "acc_mag_excess_kurtosis_x0.1",
+    "acc_mag_mean_abs_diff", "acc_mag_max_abs_diff", "acc_mag_rms_diff", "acc_mag_mean_crossing_rate",
+    "acc_mag_energy_around_1g", "acc_mag_autocorr_lag1", "acc_mag_autocorr_lag25",
+    "gravity_dir_x", "gravity_dir_y", "gravity_dir_z",
+    "gyro_mag_mean", "gyro_mag_std", "gyro_mag_rms", "gyro_mag_max", "gyro_mag_range",
+    "gyro_mag_mean_abs_diff", "gyro_mag_mean_crossing_rate", "gyro_mag_energy", "gyro_mag_autocorr_lag25",
+    "gyro_x_rms", "gyro_y_rms", "gyro_z_rms",
 ]
+SENSORS = ["accelerometer_3axis_g", "gyroscope_3axis_rads"]
+SENSOR_DIRS = {"accel": "B_Accelerometer_data", "gyro": "C_Gyroscope_data"}
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CORE_DIR = REPO_ROOT / "core"
@@ -84,12 +91,14 @@ def load_feature_extractor() -> ctypes.CDLL:
     lib = ctypes.CDLL(str(lib_path))
     lib.fh_feature_dim.argtypes = []
     lib.fh_feature_dim.restype = ctypes.c_int
-    lib.fh_extract_features_mag.argtypes = [
-        np.ctypeslib.ndpointer(dtype=np.float32, ndim=1, flags="C_CONTIGUOUS"),
+    f32 = np.ctypeslib.ndpointer(dtype=np.float32, ndim=1, flags="C_CONTIGUOUS")
+    lib.fh_extract_features_imu.argtypes = [
+        f32,
+        f32,
         np.ctypeslib.ndpointer(dtype=np.float32, ndim=1, flags="C_CONTIGUOUS, WRITEABLE"),
         ctypes.c_int,
     ]
-    lib.fh_extract_features_mag.restype = None
+    lib.fh_extract_features_imu.restype = None
 
     dim = lib.fh_feature_dim()
     if dim != FEATURE_DIM:
@@ -97,73 +106,85 @@ def load_feature_extractor() -> ctypes.CDLL:
     return lib
 
 
-def extract_features(lib: ctypes.CDLL, mag_windows: List[np.ndarray]) -> List[np.ndarray]:
-    """Run each [WINDOW_SIZE] magnitude window through fh_extract_features_mag."""
+def extract_features(
+    lib: ctypes.CDLL, accel_windows: List[np.ndarray], gyro_windows: List[np.ndarray]
+) -> List[np.ndarray]:
+    """Run each synchronized [WINDOW_SIZE, 3] accel/gyro pair through fh_extract_features_imu."""
     out: List[np.ndarray] = []
-    for w in mag_windows:
+    for wa, wg in zip(accel_windows, gyro_windows):
         feat = np.empty(FEATURE_DIM, dtype=np.float32)
-        lib.fh_extract_features_mag(np.ascontiguousarray(w, dtype=np.float32), feat, len(w))
+        lib.fh_extract_features_imu(
+            np.ascontiguousarray(wa, dtype=np.float32).ravel(),
+            np.ascontiguousarray(wg, dtype=np.float32).ravel(),
+            feat,
+            len(wa),
+        )
         out.append(feat)
     return out
 
 
 def attach_features(subject_records: Dict[int, Dict[str, List[Any]]], lib: ctypes.CDLL) -> None:
-    """Add a "feat" list ([16] float32 per window) to every subject record."""
+    """Add a "feat" list ([31] float32 per window) to every subject record."""
     for record in subject_records.values():
-        record["feat"] = extract_features(lib, record["mag"])
+        record["feat"] = extract_features(lib, record["raw"], record["gyro"])
 
 
-def ensure_dataset_extracted(raw_dir: Path) -> Path:
-    """Ensure MotionSense accelerometer data is present and extracted."""
-    extracted_accel_dir = raw_dir / "extracted" / "B_Accelerometer_data"
-    if extracted_accel_dir.exists() and any(extracted_accel_dir.iterdir()):
-        return extracted_accel_dir
-
-    repo_dir = raw_dir / "motion-sense"
-    zip_path = repo_dir / "data" / "B_Accelerometer_data.zip"
-
-    # Clone repository if zip is missing
-    if not zip_path.exists():
-        print(f"[INFO] Dataset archive not found at {zip_path}. Cloning repository...")
-        raw_dir.mkdir(parents=True, exist_ok=True)
-        clone_cmd = [
-            "git", "clone", "--depth", "1",
-            "https://github.com/mmalekzadeh/motion-sense.git",
-            str(repo_dir)
-        ]
-        subprocess.run(clone_cmd, check=True)
-
-    if not zip_path.exists():
-        raise FileNotFoundError(f"Expected accelerometer archive not found at {zip_path}")
-
-    print(f"[INFO] Extracting {zip_path} -> {raw_dir / 'extracted'}...")
+def ensure_dataset_extracted(raw_dir: Path) -> Tuple[Path, Path]:
+    """Ensure MotionSense accelerometer and gyroscope data are present and extracted."""
     extract_target = raw_dir / "extracted"
-    extract_target.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(zip_path, "r") as archive:
-        archive.extractall(extract_target)
+    repo_dir = raw_dir / "motion-sense"
+    dirs = []
+    for name in (SENSOR_DIRS["accel"], SENSOR_DIRS["gyro"]):
+        target = extract_target / name
+        dirs.append(target)
+        if target.exists() and any(target.iterdir()):
+            continue
 
-    if not extracted_accel_dir.exists():
-        raise FileNotFoundError(f"Failed to locate extracted directory: {extracted_accel_dir}")
+        zip_path = repo_dir / "data" / f"{name}.zip"
+        if not zip_path.exists():
+            print(f"[INFO] {zip_path.name} not found. Cloning MotionSense into {repo_dir}...")
+            raw_dir.mkdir(parents=True, exist_ok=True)
+            if not repo_dir.exists():
+                subprocess.run(
+                    ["git", "clone", "--depth", "1", "https://github.com/mmalekzadeh/motion-sense.git", str(repo_dir)],
+                    check=True,
+                )
+        if not zip_path.exists():
+            raise FileNotFoundError(f"Expected archive not found at {zip_path}")
 
-    return extracted_accel_dir
+        print(f"[INFO] Extracting {zip_path.name} -> {extract_target}")
+        extract_target.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(zip_path, "r") as archive:
+            archive.extractall(extract_target)
+        if not target.exists():
+            raise FileNotFoundError(f"Failed to locate extracted directory: {target}")
+
+    return dirs[0], dirs[1]
+
+
+def _read_xyz(path: Path) -> np.ndarray:
+    df = pd.read_csv(path)
+    if not {"x", "y", "z"}.issubset(df.columns):
+        raise ValueError(f"Missing required coordinate columns in {path}")
+    return df[["x", "y", "z"]].to_numpy(dtype=np.float32)
 
 
 def load_and_window_data(
     accel_dir: Path,
+    gyro_dir: Path,
     window_size: int = WINDOW_SIZE,
     stride: int = STRIDE,
-) -> Dict[int, Dict[str, List[np.ndarray]]]:
-    """Parse all trial CSVs and partition windowed samples per subject."""
+) -> Dict[int, Dict[str, List[Any]]]:
+    """Parse all trial CSVs into synchronized accel/gyro windows per subject."""
     subject_records: Dict[int, Dict[str, List[Any]]] = {
-        sub: {"raw": [], "mag": [], "labels": []}
+        sub: {"raw": [], "gyro": [], "labels": []}
         for sub in range(1, 25)
     }
 
-    subdirs = sorted(os.listdir(accel_dir))
     total_files = 0
     total_dropped_windows = 0
 
-    for folder_name in subdirs:
+    for folder_name in sorted(os.listdir(accel_dir)):
         folder_path = accel_dir / folder_name
         if not folder_path.is_dir():
             continue
@@ -182,34 +203,31 @@ def load_and_window_data(
             if sub_id not in subject_records:
                 continue
 
-            file_path = folder_path / file_name
+            gyro_path = gyro_dir / folder_name / file_name
+            if not gyro_path.exists():
+                raise FileNotFoundError(f"Missing gyroscope recording for {folder_name}/{file_name}")
             total_files += 1
 
-            df = pd.read_csv(file_path)
-            if not {"x", "y", "z"}.issubset(df.columns):
-                raise ValueError(f"Missing required coordinate columns in {file_path}")
+            accel = _read_xyz(folder_path / file_name)
+            gyro = _read_xyz(gyro_path)
+            min_len = min(len(accel), len(gyro))
 
-            xyz = df[["x", "y", "z"]].to_numpy(dtype=np.float32)
-            num_rows = len(xyz)
-
-            # Slide window across trial recording
-            for start_idx in range(0, num_rows - window_size + 1, stride):
+            # Slide synchronized windows across the trial recording
+            for start_idx in range(0, min_len - window_size + 1, stride):
                 end_idx = start_idx + window_size
-                w_xyz = xyz[start_idx:end_idx]
+                w_accel = accel[start_idx:end_idx]
+                w_gyro = gyro[start_idx:end_idx]
 
-                # Drop invalid windows containing NaN or Inf
-                if np.isnan(w_xyz).any() or np.isinf(w_xyz).any():
+                # Drop windows where either sensor has NaN or Inf
+                if not (np.isfinite(w_accel).all() and np.isfinite(w_gyro).all()):
                     total_dropped_windows += 1
                     continue
 
-                # Orientation-invariant vector magnitude: a_mag = sqrt(x^2 + y^2 + z^2)
-                w_mag = np.sqrt(np.sum(np.square(w_xyz), axis=-1, dtype=np.float32)).astype(np.float32)
-
-                subject_records[sub_id]["raw"].append(w_xyz)
-                subject_records[sub_id]["mag"].append(w_mag)
+                subject_records[sub_id]["raw"].append(w_accel)
+                subject_records[sub_id]["gyro"].append(w_gyro)
                 subject_records[sub_id]["labels"].append(label)
 
-    print(f"[INFO] Processed {total_files} CSV files. Dropped {total_dropped_windows} invalid windows.")
+    print(f"[INFO] Processed {total_files} accel/gyro CSV pairs. Dropped {total_dropped_windows} invalid windows.")
     return subject_records
 
 
@@ -243,22 +261,26 @@ def build_splits(
     # 2. Global Test (Subjects 21..24)
     test_mag_list: List[np.ndarray] = []
     test_raw_list: List[np.ndarray] = []
+    test_gyro_list: List[np.ndarray] = []
     test_labels_list: List[int] = []
 
     for sub in TEST_SUBJECTS:
         test_mag_list.extend(subject_records[sub]["feat"])
         test_raw_list.extend(subject_records[sub]["raw"])
+        test_gyro_list.extend(subject_records[sub]["gyro"])
         test_labels_list.extend(subject_records[sub]["labels"])
 
     X_test = np.array(test_mag_list, dtype=np.float32)
     y_test = np.array(test_labels_list, dtype=np.int32)
     X_test_raw = np.array(test_raw_list, dtype=np.float32)
+    X_test_gyro = np.array(test_gyro_list, dtype=np.float32)
 
     # Deterministic permutation for global test
     test_perm = rng.permutation(len(y_test))
     X_test = X_test[test_perm]
     y_test = y_test[test_perm]
     X_test_raw = X_test_raw[test_perm]
+    X_test_gyro = X_test_gyro[test_perm]
 
     # 3. IID Partitions (Randomly shuffled, evenly partitioned from centralized train)
     iid_shards: Dict[str, Dict[str, np.ndarray]] = {}
@@ -311,6 +333,7 @@ def build_splits(
         selected_indices.extend(chosen)
 
     bundle_raw = X_test_raw[selected_indices]
+    bundle_gyro = X_test_gyro[selected_indices]
     bundle_labels = y_test[selected_indices]
 
     # Convert to JSON serializable structures with 4 decimal places
@@ -324,9 +347,14 @@ def build_splits(
         "num_samples": len(bundle_labels),
         "samples_per_class": 30,
         "labels": [int(lbl) for lbl in bundle_labels],
+        "sensors": SENSORS,
         "windows_xyz": [
             [[round(float(coord), 4) for coord in sample] for sample in window]
             for window in bundle_raw
+        ],
+        "windows_gyro_xyz": [
+            [[round(float(coord), 4) for coord in sample] for sample in window]
+            for window in bundle_gyro
         ],
     }
 
@@ -398,8 +426,9 @@ def save_dataset_artifacts(splits: Dict[str, Any], output_dir: Path) -> Dict[str
         "num_classes": NUM_CLASSES,
         "class_names": CLASS_NAMES,
         "class_mapping": CLASS_MAP,
-        "feature_type": "invariant_window_statistics",
-        "feature_formula": "fh_extract_features_mag(sqrt(x^2 + y^2 + z^2)) [core/federative_har.c]",
+        "sensors": SENSORS,
+        "feature_type": "imu_window_statistics",
+        "feature_formula": "fh_extract_features_imu(accel_xyz_g, gyro_xyz_rads) [core/federative_har.c]",
         "feature_dim": FEATURE_DIM,
         "feature_shape": [FEATURE_DIM],
         "feature_names": FEATURE_NAMES,
@@ -541,10 +570,11 @@ def main() -> None:
     args = parser.parse_args()
 
     print("[INFO] Starting MotionSense preparation pipeline...")
-    accel_dir = ensure_dataset_extracted(args.raw_dir)
+    accel_dir, gyro_dir = ensure_dataset_extracted(args.raw_dir)
     print(f"[INFO] Using accelerometer data from: {accel_dir}")
+    print(f"[INFO] Using gyroscope data from: {gyro_dir}")
 
-    subject_records = load_and_window_data(accel_dir)
+    subject_records = load_and_window_data(accel_dir, gyro_dir)
     lib = load_feature_extractor()
     attach_features(subject_records, lib)
     splits = build_splits(subject_records, seed=args.seed)

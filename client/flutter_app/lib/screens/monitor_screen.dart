@@ -428,7 +428,7 @@ class _MonitorScreenState extends State<MonitorScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'No .npz datasets imported yet. Import a shard with X [N, 16] '
+            'No .npz datasets imported yet. Import a shard with X [N, 31] '
             'float32 and y [N] labels.',
             style: theme.textTheme.bodySmall?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
@@ -588,7 +588,7 @@ class _MonitorScreenState extends State<MonitorScreen> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'Live Accelerometer Telemetry',
+                    'Live IMU Telemetry',
                     style: theme.textTheme.titleMedium,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -619,24 +619,48 @@ class _MonitorScreenState extends State<MonitorScreen> {
                 ),
               ),
             ],
+            if (sensor.gyroError != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                'Gyroscope unavailable, rotation features are 0: '
+                '${sensor.gyroError}',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.error,
+                ),
+              ),
+            ],
             const SizedBox(height: 12),
+            Text(
+              'Accelerometer (m/s²)',
+              style: theme.textTheme.labelMedium,
+            ),
+            const SizedBox(height: 4),
             Row(
               children: [
-                _TelemetryTile(
-                  label: 'X (m/s²)',
-                  value: sensor.x.toStringAsFixed(2),
-                ),
-                _TelemetryTile(
-                  label: 'Y (m/s²)',
-                  value: sensor.y.toStringAsFixed(2),
-                ),
-                _TelemetryTile(
-                  label: 'Z (m/s²)',
-                  value: sensor.z.toStringAsFixed(2),
-                ),
+                _TelemetryTile(label: 'X', value: sensor.x.toStringAsFixed(2)),
+                _TelemetryTile(label: 'Y', value: sensor.y.toStringAsFixed(2)),
+                _TelemetryTile(label: 'Z', value: sensor.z.toStringAsFixed(2)),
                 _TelemetryTile(
                   label: '|a| (g)',
                   value: sensor.magnitudeG.toStringAsFixed(3),
+                  highlight: true,
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Gyroscope (rad/s)',
+              style: theme.textTheme.labelMedium,
+            ),
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                _TelemetryTile(label: 'X', value: sensor.gx.toStringAsFixed(2)),
+                _TelemetryTile(label: 'Y', value: sensor.gy.toStringAsFixed(2)),
+                _TelemetryTile(label: 'Z', value: sensor.gz.toStringAsFixed(2)),
+                _TelemetryTile(
+                  label: '|w|',
+                  value: sensor.gyroMagnitude.toStringAsFixed(3),
                   highlight: true,
                 ),
               ],

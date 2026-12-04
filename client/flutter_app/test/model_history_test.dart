@@ -6,10 +6,10 @@ void main() {
   test('parses /api/v1/models/history entry with naive UTC timestamp', () {
     final e = ModelHistoryEntry.fromJson({
       'version': 14,
-      'in_dim': 16,
+      'in_dim': 31,
       'hid_dim': 64,
       'out_dim': 6,
-      'weights_count': 1478,
+      'weights_count': 2438,
       'sha256': 'abcdef0123456789',
       'val_accuracy': 0.558,
       'avg_local_loss': 0.91,

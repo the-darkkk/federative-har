@@ -129,9 +129,9 @@ def test_dummy_round_from_pretrained_v0(tmp_path, monkeypatch):
 
     with TestClient(app) as client:
         meta_v0 = client.get("/api/v1/model/latest").json()
-        assert meta_v0["in_dim"] == 16 and meta_v0["weights_count"] == 1478
+        assert meta_v0["in_dim"] == 31 and meta_v0["weights_count"] == 2438
         acc_v0 = meta_v0["val_accuracy"]
-        assert acc_v0 > 0.65, f"pretrained v0 accuracy too low: {acc_v0:.4f}"
+        assert acc_v0 > 0.85, f"pretrained v0 accuracy too low: {acc_v0:.4f}"
 
         for i in range(3):
             res = run_client_round(

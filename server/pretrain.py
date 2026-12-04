@@ -1,11 +1,11 @@
 """Pretrain the baseline v0 model on data/processed/centralized_train.npz.
 
-Trains the 16 -> 64 -> 6 MLP with the C99 core (fh_train_batch) and writes
+Trains the 31 -> 64 -> 6 MLP with the C99 core (fh_train_batch) and writes
 float32 weights to server/storage/pretrained_v0.bin.
 
 Features are z-scored during training for well-conditioned SGD, then the
 normalization is folded into the first layer (W1' = W1 / std,
-b1' = b1 - W1' @ mean). The saved weights therefore take the raw 16 features
+b1' = b1 - W1' @ mean). The saved weights therefore take the raw 31 features
 that every client produces, with no extra preprocessing step.
 
 Usage:
@@ -26,7 +26,7 @@ import numpy as np
 
 from server import config, core_bridge
 
-TARGET_VAL_ACCURACY = 0.80
+TARGET_VAL_ACCURACY = 0.85
 
 
 @dataclass
@@ -62,7 +62,7 @@ def pretrain(
     epochs: int = config.PRETRAIN_EPOCHS,
     batch_size: int = 32,
     lr_max: float = 0.05,
-    lr_min: float = 0.005,
+    lr_min: float = 0.003,
     seed: int = config.INIT_SEED,
 ) -> PretrainResult:
     lib = core_bridge.get_core_lib()
@@ -126,7 +126,7 @@ def main() -> None:
     parser.add_argument("--epochs", type=int, default=config.PRETRAIN_EPOCHS)
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--lr-max", type=float, default=0.05)
-    parser.add_argument("--lr-min", type=float, default=0.005)
+    parser.add_argument("--lr-min", type=float, default=0.003)
     parser.add_argument("--seed", type=int, default=config.INIT_SEED)
     parser.add_argument("--output", type=Path, default=config.PRETRAINED_WEIGHTS_PATH)
     args = parser.parse_args()
@@ -140,8 +140,8 @@ def main() -> None:
     )
     if result.val_accuracy is not None and result.val_accuracy < TARGET_VAL_ACCURACY:
         print(
-            f"note: val_accuracy below {TARGET_VAL_ACCURACY:.2f}; magnitude-only features cannot "
-            "reliably separate Sitting from Standing on unseen subjects"
+            f"note: val_accuracy below {TARGET_VAL_ACCURACY:.2f}; check that the dataset was "
+            "regenerated with accelerometer and gyroscope features"
         )
 
 

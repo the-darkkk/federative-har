@@ -6,13 +6,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # Database configuration
 DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{REPO_ROOT / 'server' / 'federative_har.db'}")
 
-# Model architecture: 16 window features -> 64 hidden -> 6 classes.
+# Model architecture: 31 six-axis IMU window features -> 64 hidden -> 6 classes.
 # IN_DIM must equal the C core's fh_feature_dim(); core_bridge verifies both
 # IN_DIM and WEIGHTS_COUNT against the compiled library on first load.
-IN_DIM = int(os.getenv("IN_DIM", "16"))
+IN_DIM = int(os.getenv("IN_DIM", "31"))
 HID_DIM = int(os.getenv("HID_DIM", "64"))
 OUT_DIM = int(os.getenv("OUT_DIM", "6"))
-WEIGHTS_COUNT = IN_DIM * HID_DIM + HID_DIM + HID_DIM * OUT_DIM + OUT_DIM  # 1478 (5912 bytes)
+WEIGHTS_COUNT = IN_DIM * HID_DIM + HID_DIM + HID_DIM * OUT_DIM + OUT_DIM  # 2438 (9752 bytes)
 INIT_SEED = int(os.getenv("INIT_SEED", "42"))
 
 # Federated Learning Round Settings

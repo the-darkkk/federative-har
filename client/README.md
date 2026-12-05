@@ -75,7 +75,7 @@ Run these commands from the repo root:
 pip install -r requirements.txt
 python core/build.py                 # C core for the server and the dummy client
 python data/prepare_dataset.py       # [N, 31] shards
-python server/pretrain.py            # baseline v0 -> server/storage/pretrained_v0.bin
+python server/pretrain.py            # optional: baseline v0 -> server/storage/pretrained_v0.bin
 uvicorn server.main:app --host 0.0.0.0 --port 8000
 ```
 
@@ -84,7 +84,7 @@ uvicorn server.main:app --host 0.0.0.0 --port 8000
 
 ## Pretrained v0 and fine-tuning
 
-1. The server starts from a pretrained baseline, `v0`, at about 90% accuracy on the held-out test subjects, instead of random weights (about 26%).
+1. If you ran `python server/pretrain.py` before the first start, the server starts from a pretrained baseline, `v0`, at about 90% accuracy on the held-out test subjects. Without it, v0 is random weights (about 2%).
 2. Clients sync `v0` and fine-tune it:
    - Dummy clients and the app's **Dataset (.npz)** mode train on full shards (5 epochs, learning rate 0.05).
    - The app's **Live Sensor** mode fine-tunes gently on your own labelled recordings (2 epochs, learning rate 0.005). This adapts the model to how you move without erasing what the global model knows.

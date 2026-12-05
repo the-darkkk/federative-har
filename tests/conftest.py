@@ -11,4 +11,3 @@ def isolated_v0_source(tmp_path, monkeypatch):
     path override these settings explicitly.
     """
     monkeypatch.setattr(config, "PRETRAINED_WEIGHTS_PATH", tmp_path / "pretrained_v0.bin")
-    monkeypatch.setattr(config, "AUTO_PRETRAIN", False)

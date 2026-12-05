@@ -28,7 +28,7 @@ class InvalidWeightsException(Exception):
 
 
 def bootstrap_v0_weights() -> Tuple[np.ndarray, str]:
-    """Choose initial v0 weights: pretrained file, fresh pretraining, or random init."""
+    """Choose initial v0 weights: pretrained_v0.bin if present, otherwise random init."""
     from server import pretrain
 
     weights = pretrain.load_pretrained(config.PRETRAINED_WEIGHTS_PATH)
@@ -41,15 +41,6 @@ def bootstrap_v0_weights() -> Tuple[np.ndarray, str]:
             config.PRETRAINED_WEIGHTS_PATH,
             config.WEIGHTS_COUNT,
         )
-
-    if config.AUTO_PRETRAIN and config.CENTRALIZED_TRAIN_PATH.is_file():
-        result = pretrain.pretrain(
-            train_path=config.CENTRALIZED_TRAIN_PATH,
-            test_path=None,
-            epochs=config.PRETRAIN_EPOCHS,
-        )
-        pretrain.save_weights(result.weights, config.PRETRAINED_WEIGHTS_PATH)
-        return result.weights, f"pretrained now ({result.epochs} epochs)"
 
     weights = core_bridge.generate_initial_weights(
         seed=config.INIT_SEED,

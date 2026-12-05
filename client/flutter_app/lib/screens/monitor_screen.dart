@@ -69,7 +69,7 @@ class _MonitorScreenState extends State<MonitorScreen> {
         content: Text(
           ok
               ? 'Synced: ${widget.modelManager.displayLabel}'
-              : 'Sync failed — check Logs & Server tab',
+              : 'Sync failed — check Settings tab',
         ),
         duration: const Duration(seconds: 2),
       ),

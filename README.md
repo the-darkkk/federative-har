@@ -100,7 +100,7 @@ adb install -r build/app/outputs/flutter-apk/app-debug.apk
 adb push ../../data/processed/non_iid/client_0.npz /sdcard/Download/
 ```
 
-In the app, open **Logs & Server**, enter `http://<PC LAN IP>:8000` and tap **Connect & Sync**. Then on **Train MVP**:
+In the app, open **Settings**, enter `http://<PC LAN IP>:8000` and tap **Connect & Sync**. Then on **Train**:
 
 - **Dataset mode:** import the `.npz` shard and train on it. The phone acts as one more client, like the dummy ones in scenario B.
 - **Live Sensor mode:** record your own labelled windows. Pick an activity, tap **Record 20 Windows** and do that activity with the phone in your pocket. Record at least 2 activities, then tap **Train & Submit Weights**. The phone fine-tunes the global model on how you move, which is the main use of scenario A.

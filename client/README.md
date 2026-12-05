@@ -162,9 +162,9 @@ With `--rounds N > 1`, each client waits for the server to aggregate before it s
 The app has four tabs:
 
 - **Monitor** shows inference on live sensor data or on a chosen `.npz` window, a step counter, and a match/mismatch check against the ground truth during dataset playback.
-- **Train MVP** trains on the device, using a `.npz` shard or captured live windows, and then submits the weights.
-- **Logs & Server** holds the server URL, the theme switch, the current round status and the communication log.
+- **Train** trains on the device, using a `.npz` shard or captured live windows, and then submits the weights.
 - **History** lists every global model version from `v0` to the newest one, with a chart of validation accuracy. Each version shows its accuracy, average loss, number of clients and samples, SHA-256 prefix and creation time, and the model loaded on the phone is marked **Active**. The data comes from `GET /api/v1/models/history`. Pull down or tap refresh to reload it.
+- **Settings** holds the server URL, the theme switch, the current round status and the communication log.
 
 ### Prerequisites
 
@@ -210,7 +210,7 @@ Or run it on the device straight from the source: `flutter run`.
    adb push data/processed/global_test.npz /sdcard/Download/
    ```
 
-2. In the app, tap **Import .npz**. The button is on the **Train MVP** tab, and on the **Monitor** tab under **Dataset (.npz)**. Then pick one or more files.
+2. In the app, tap **Import .npz**. The button is on the **Train** tab, and on the **Monitor** tab under **Dataset (.npz)**. Then pick one or more files.
 3. The app checks each file's shape and copies it into its own storage (`<app documents>/datasets/`). Imported shards show up in both tabs' dataset menus.
 
 Shards imported before the 6-axis change have shape `[N, 16]` (or `[N, 128]` from older stages). The app skips them, writes a line to the log, and no longer lists them. To replace them:
@@ -232,13 +232,13 @@ After installing the new APK, also tap **Connect & Sync**. The app discards its 
    New-NetFirewallRule -DisplayName "federative-har 8000" -Direction Inbound -Protocol TCP -LocalPort 8000 -Action Allow
    ```
 
-5. In the app, open **Logs & Server**, enter `http://<PC-IP>:8000` and tap **Connect & Sync**. The model chip should change to the server version.
+5. In the app, open **Settings**, enter `http://<PC-IP>:8000` and tap **Connect & Sync**. The model chip should change to the server version.
 
 The app allows plain HTTP (`usesCleartextTraffic="true"`), so no TLS setup is needed on the LAN. To check that the phone can reach the server, open `http://<PC-IP>:8000/docs` in the phone's browser.
 
 ### Live sensor fine-tuning
 
-On **Train MVP**, select **Live Sensor**, pick an activity and tap **Record 20 Windows**.
+On **Train**, select **Live Sensor**, pick an activity and tap **Record 20 Windows**.
 
 1. A 3-second countdown starts, with a short vibration each second. Use it to put the phone in your pocket and start the activity. Tap **Cancel** to stop the countdown before anything is recorded.
 2. A stronger vibration marks the start of recording. Keep doing the activity for about 15 s.
@@ -263,7 +263,7 @@ MotionSense was recorded with the phone in a front trouser pocket. The tilt feat
 
 If you hold the phone in your hand instead, the tilt no longer follows your thigh, and the pretrained model can confuse Sitting and Standing. Fine-tune it for in-hand use:
 
-1. On **Train MVP**, select **Live Sensor**.
+1. On **Train**, select **Live Sensor**.
 2. Hold the phone the way you normally do and record **Sitting** (20 windows) while seated.
 3. Record **Standing** (20 windows) while standing, holding the phone the same way.
 4. Optionally record **Walking** too, so the replay buffer has more than the two static classes.

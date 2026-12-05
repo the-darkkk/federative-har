@@ -53,25 +53,45 @@ This downloads MotionSense if it's missing and writes `data/processed/`.
 python data/prepare_dataset.py
 ```
 
-**3. Pretrain the baseline and start the server**
+**3. Start the server: pick a scenario**
+
+Both scenarios use the same subjects 1–20. Pretraining uses `centralized_train.npz`, and the dummy shards in `iid/` and `non_iid/` are the same windows split between clients. Pick one scenario per experiment. Dummy rounds on top of a pretrained v0 just train on the same data again.
+
+*A. Pretrained baseline (default)*
+
+The server pretrains v0 centrally (about 90% test accuracy). Federated rounds then fine-tune it with new data, typically live recordings from phones (step 4).
 
 ```bash
 python server/pretrain.py
 uvicorn server.main:app --host 0.0.0.0 --port 8000
 ```
 
-The API docs are at `http://localhost:8000/docs`.
+*B. Federated training from scratch*
 
-**4a. Run a round with dummy clients** (Bash; for PowerShell see `client/README.md`)
+v0 starts from random weights, and only clients train it. Use this to compare federated training with central pretraining.
 
 ```bash
-for i in 0 1 2; do
-  python client/dummy/dummy_client.py --dataset data/processed/non_iid/client_$i.npz --client-id dummy_$i &
+rm -f server/federative_har.db server/storage/model_v*.bin
+AUTO_PRETRAIN=0 PRETRAINED_WEIGHTS_PATH=server/storage/none.bin MIN_CLIENTS=10 \
+  uvicorn server.main:app --host 0.0.0.0 --port 8000
+```
+
+In a second terminal, run 10 non-IID clients for 5 rounds:
+
+```bash
+for i in $(seq 0 9); do
+  python client/dummy/dummy_client.py --dataset data/processed/non_iid/client_$i.npz --client-id dummy_$i --rounds 5 &
 done
 wait
 ```
 
-**4b. Build and install the Android app**
+PowerShell users set the same variables with `$env:NAME = "value"` and launch the clients with `Start-Process`, as in `client/README.md`.
+
+In our runs, accuracy jumps from about 2% (random v0) to about 81% after the first round and then levels off at 82–85%. That's a few points below the 90% from central pretraining, on data that never left the clients. The **History** tab and `GET /api/v1/models/history` show the accuracy of each round.
+
+The API docs are at `http://localhost:8000/docs`. To switch scenarios, reset the server (see below).
+
+**4. Android app: dataset and live training**
 
 ```bash
 cd client/flutter_app
@@ -81,11 +101,10 @@ adb install -r build/app/outputs/flutter-apk/app-debug.apk
 adb push ../../data/processed/non_iid/client_0.npz /sdcard/Download/
 ```
 
-In the app:
+In the app, open **Logs & Server**, enter `http://<PC LAN IP>:8000` and tap **Connect & Sync**. Then on **Train MVP**:
 
-1. Open **Logs & Server** and enter `http://<PC LAN IP>:8000`.
-2. Tap **Connect & Sync**.
-3. Import the `.npz` file on the **Train MVP** tab.
+- **Dataset mode:** import the `.npz` shard and train on it. The phone acts as one more client, like the dummy ones in scenario B.
+- **Live Sensor mode:** record your own labelled windows. Pick an activity, tap **Record 20 Windows** and do that activity with the phone in your pocket. Record at least 2 activities, then tap **Train & Submit Weights**. The phone fine-tunes the global model on how you move, which is the main use of scenario A.
 
 **Run the tests**
 

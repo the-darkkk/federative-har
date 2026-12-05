@@ -7,6 +7,7 @@ import 'package:sensors_plus/sensors_plus.dart';
 
 import 'package:flutter_app/core/native_har_bridge.dart';
 import 'package:flutter_app/services/comm_logger.dart';
+import 'package:flutter_app/services/imu_resampler.dart';
 import 'package:flutter_app/services/live_replay_buffer.dart';
 import 'package:flutter_app/services/model_manager.dart';
 import 'package:flutter_app/services/step_counter.dart';
@@ -21,11 +22,15 @@ class SensorService extends ChangeNotifier {
   final CommLogger logger;
   final LiveReplayBuffer replayBuffer;
 
-  /// One entry per accelerometer event: [ax, ay, az, gx, gy, gz]. The
-  /// accelerometer drives the 50 Hz clock and each sample is paired with the
-  /// latest gyroscope reading, so both sensors stay aligned sample by sample.
+  /// One entry per 50 Hz grid frame: [ax, ay, az, gx, gy, gz]. Android treats
+  /// the requested 20 ms period as a hint and often delivers 100-200 Hz, so
+  /// events are resampled on their hardware timestamps by [_resampler]. That
+  /// keeps a 128-frame window at 2.56 s, as in MotionSense, with the gyroscope
+  /// interpolated at the same instants as the accelerometer.
   final ListQueue<List<double>> _ringBuffer = ListQueue<List<double>>(windowSize + 4);
   final StepCounter _stepCounter = StepCounter();
+  final ImuResampler50Hz _resampler = ImuResampler50Hz();
+  DateTime? _rateLogDue;
 
   StreamSubscription<AccelerometerEvent>? _sub;
   StreamSubscription<GyroscopeEvent>? _gyroSub;
@@ -39,8 +44,9 @@ class SensorService extends ChangeNotifier {
   double _z = 0.0;
   double _magnitudeG = 0.0;
 
-  // Latest gyroscope reading in rad/s. Stays 0.0 until the first gyro event
-  // so inference never blocks on a sensor that starts slightly later.
+  // Latest raw gyroscope reading in rad/s, for display. The model input uses
+  // the resampled values; both stay 0.0 until the first gyro event so
+  // inference never blocks on a sensor that starts slightly later.
   double _gx = 0.0;
   double _gy = 0.0;
   double _gz = 0.0;
@@ -77,6 +83,10 @@ class SensorService extends ChangeNotifier {
   double get gyroMagnitude => sqrt(_gx * _gx + _gy * _gy + _gz * _gz);
   bool get gyroSeen => _gyroSeen;
   String? get gyroError => _gyroError;
+
+  /// Measured hardware event rates in Hz (0 until two events have arrived).
+  double get accelRateHz => _resampler.accelRate.rateHz;
+  double get gyroRateHz => _resampler.gyroRate.rateHz;
   int get predictedIndex => _predictedIndex;
   String get predictedLabel =>
       (_predictedIndex >= 0 && _predictedIndex < HarConstants.classNames.length)
@@ -93,6 +103,8 @@ class SensorService extends ChangeNotifier {
   void start() {
     if (_isStreaming) return;
     _sensorError = null;
+    _resampler.reset();
+    _rateLogDue = DateTime.now().add(const Duration(seconds: 3));
     try {
       _sub = accelerometerEventStream(
         samplingPeriod: const Duration(milliseconds: 20),
@@ -150,6 +162,7 @@ class SensorService extends ChangeNotifier {
     _gy = event.y;
     _gz = event.z;
     _gyroSeen = true;
+    _resampler.addGyro(event.timestamp.microsecondsSinceEpoch, event.x, event.y, event.z);
   }
 
   /// Records the next [targetWindows] live windows into [replayBuffer] under
@@ -193,27 +206,57 @@ class SensorService extends ChangeNotifier {
     _z = event.z;
     _magnitudeG =
         sqrt(_x * _x + _y * _y + _z * _z) / HarConstants.gravityMs2;
-    _stepCounter.addSample(_magnitudeG, _predictedIndex, event.timestamp);
 
-    if (_ringBuffer.length >= windowSize) {
-      _ringBuffer.removeFirst();
-    }
-    _ringBuffer.addLast([_x, _y, _z, _gx, _gy, _gz]);
-    _samplesSinceInfer++;
-    if (_isRecording) _samplesSinceRecordStart++;
-
+    final frames = _resampler.addAccel(
+      event.timestamp.microsecondsSinceEpoch,
+      event.x,
+      event.y,
+      event.z,
+    );
     var ranInference = false;
-    if (_ringBuffer.length == windowSize && _samplesSinceInfer >= stride) {
-      _samplesSinceInfer = 0;
-      _runInference();
-      ranInference = true;
+    for (final f in frames) {
+      if (_addFrame(f)) ranInference = true;
     }
 
     final now = DateTime.now();
+    final due = _rateLogDue;
+    if (due != null && now.isAfter(due)) {
+      _rateLogDue = null;
+      logger.log(
+        'Sensor rates: accelerometer ${accelRateHz.toStringAsFixed(0)} Hz, '
+        'gyroscope ${gyroRateHz.toStringAsFixed(0)} Hz, resampled to 50 Hz',
+      );
+    }
     if (ranInference || now.difference(_lastUiNotify).inMilliseconds >= 80) {
       _lastUiNotify = now;
       notifyListeners();
     }
+  }
+
+  /// Pushes one 50 Hz frame into the step counter and the window buffer.
+  /// Returns true when it completed a stride and ran inference.
+  bool _addFrame(ImuFrame f) {
+    final magG = sqrt(f.ax * f.ax + f.ay * f.ay + f.az * f.az) /
+        HarConstants.gravityMs2;
+    _stepCounter.addSample(
+      magG,
+      _predictedIndex,
+      DateTime.fromMicrosecondsSinceEpoch(f.timestampUs),
+    );
+
+    if (_ringBuffer.length >= windowSize) {
+      _ringBuffer.removeFirst();
+    }
+    _ringBuffer.addLast([f.ax, f.ay, f.az, f.gx, f.gy, f.gz]);
+    _samplesSinceInfer++;
+    if (_isRecording) _samplesSinceRecordStart++;
+
+    if (_ringBuffer.length == windowSize && _samplesSinceInfer >= stride) {
+      _samplesSinceInfer = 0;
+      _runInference();
+      return true;
+    }
+    return false;
   }
 
   void _runInference() {

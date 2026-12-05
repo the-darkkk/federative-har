@@ -631,7 +631,7 @@ class _MonitorScreenState extends State<MonitorScreen> {
             ],
             const SizedBox(height: 12),
             Text(
-              'Accelerometer (m/s²)',
+              'Accelerometer (m/s²) · ${_rate(sensor.accelRateHz)}',
               style: theme.textTheme.labelMedium,
             ),
             const SizedBox(height: 4),
@@ -649,7 +649,7 @@ class _MonitorScreenState extends State<MonitorScreen> {
             ),
             const SizedBox(height: 8),
             Text(
-              'Gyroscope (rad/s)',
+              'Gyroscope (rad/s) · ${_rate(sensor.gyroRateHz)}',
               style: theme.textTheme.labelMedium,
             ),
             const SizedBox(height: 4),
@@ -742,3 +742,7 @@ class _TelemetryTile extends StatelessWidget {
     );
   }
 }
+
+/// Hardware event rate shown next to each sensor; the model input is always
+/// resampled to 50 Hz.
+String _rate(double hz) => hz <= 0 ? '-- Hz' : '${hz.toStringAsFixed(0)} Hz';

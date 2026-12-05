@@ -8,7 +8,7 @@ The client reads the model dimensions from `GET /api/v1/model/latest`, currently
 
 ## 1. Start the Aggregation Server
 
-From the repo root, build the core, prepare the data, optionally pretrain v0, then start the server:
+From the repo root, build the core, prepare the data, pretrain v0, then start the server:
 
 ```bash
 python core/build.py

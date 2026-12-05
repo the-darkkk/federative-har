@@ -8,7 +8,7 @@ import 'package:flutter_app/services/model_manager.dart';
 import 'package:flutter_app/services/round_status_tracker.dart';
 import 'package:flutter_app/services/theme_controller.dart';
 
-class LogsServerScreen extends StatefulWidget {
+class SettingsScreen extends StatefulWidget {
   final ModelManager modelManager;
   final FlApiClient apiClient;
   final CommLogger logger;
@@ -16,7 +16,7 @@ class LogsServerScreen extends StatefulWidget {
   final AppVersion appVersion;
   final RoundStatusTracker roundTracker;
 
-  const LogsServerScreen({
+  const SettingsScreen({
     super.key,
     required this.modelManager,
     required this.apiClient,
@@ -27,10 +27,10 @@ class LogsServerScreen extends StatefulWidget {
   });
 
   @override
-  State<LogsServerScreen> createState() => _LogsServerScreenState();
+  State<SettingsScreen> createState() => _SettingsScreenState();
 }
 
-class _LogsServerScreenState extends State<LogsServerScreen> {
+class _SettingsScreenState extends State<SettingsScreen> {
   late final TextEditingController _urlController;
   bool _isConnecting = false;
 

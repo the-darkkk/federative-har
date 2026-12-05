@@ -139,7 +139,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
     if (offline) {
       message =
           'Server unreachable at ${widget.modelManager.serverUrl}.\n'
-          'Check the URL on the Logs & Server tab.';
+          'Check the URL on the Settings tab.';
     } else if (neverLoaded) {
       message = 'Loading model history...';
     } else {

@@ -3,7 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:flutter_app/core/native_har_bridge.dart';
 import 'package:flutter_app/screens/history_screen.dart';
-import 'package:flutter_app/screens/logs_server_screen.dart';
+import 'package:flutter_app/screens/settings_screen.dart';
 import 'package:flutter_app/screens/monitor_screen.dart';
 import 'package:flutter_app/screens/train_screen.dart';
 import 'package:flutter_app/services/app_version.dart';
@@ -185,18 +185,18 @@ class _HomeShellState extends State<HomeShell> {
         apiClient: _apiClient,
         logger: _logger,
       ),
-      LogsServerScreen(
+      HistoryScreen(
+        apiClient: _apiClient,
+        modelManager: _modelManager,
+        active: _selectedIndex == 2,
+      ),
+      SettingsScreen(
         roundTracker: _roundTracker,
         modelManager: _modelManager,
         apiClient: _apiClient,
         logger: _logger,
         themeController: widget.themeController,
         appVersion: widget.appVersion,
-      ),
-      HistoryScreen(
-        apiClient: _apiClient,
-        modelManager: _modelManager,
-        active: _selectedIndex == 3,
       ),
     ];
 
@@ -220,17 +220,17 @@ class _HomeShellState extends State<HomeShell> {
           NavigationDestination(
             icon: Icon(Icons.model_training_outlined),
             selectedIcon: Icon(Icons.model_training),
-            label: 'Train MVP',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.terminal_outlined),
-            selectedIcon: Icon(Icons.terminal),
-            label: 'Logs & Server',
+            label: 'Train',
           ),
           NavigationDestination(
             icon: Icon(Icons.history_outlined),
             selectedIcon: Icon(Icons.history),
             label: 'History',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.settings_outlined),
+            selectedIcon: Icon(Icons.settings),
+            label: 'Settings',
           ),
         ],
       ),

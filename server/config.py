@@ -30,7 +30,3 @@ CENTRALIZED_TRAIN_PATH = Path(
 PRETRAINED_WEIGHTS_PATH = Path(
     os.getenv("PRETRAINED_WEIGHTS_PATH", str(REPO_ROOT / "server" / "storage" / "pretrained_v0.bin"))
 )
-# On a fresh database without pretrained_v0.bin, pretrain automatically if
-# centralized_train.npz exists (set AUTO_PRETRAIN=0 to start from random init).
-AUTO_PRETRAIN = os.getenv("AUTO_PRETRAIN", "1") != "0"
-PRETRAIN_EPOCHS = int(os.getenv("PRETRAIN_EPOCHS", "60"))

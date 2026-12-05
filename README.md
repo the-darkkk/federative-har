@@ -17,7 +17,7 @@ The model recognises 6 activities: Downstairs, Upstairs, Walking, Jogging, Sitti
   - FastAPI server that runs FedAvg rounds, weighted by each client's sample count.
   - Stores model versions and per-submission telemetry in SQLite.
   - Scores every model on the held-out test set.
-  - Starts from a pretrained baseline v0 at about 90% test accuracy.
+  - v0 is either random weights or an optional centrally pretrained baseline (about 90% test accuracy).
 - **Python dummy client (`client/dummy/`)**
   - Desktop client that trains on a `.npz` shard and submits its update.
   - Run several at once to simulate a federated round.
@@ -59,7 +59,7 @@ Both scenarios use the same subjects 1–20. Pretraining uses `centralized_train
 
 *A. Pretrained baseline (default)*
 
-The server pretrains v0 centrally (about 90% test accuracy). Federated rounds then fine-tune it with new data, typically live recordings from phones (step 4).
+`pretrain.py` trains v0 centrally (about 90% test accuracy) and saves `server/storage/pretrained_v0.bin`. The server loads it as v0 on its first start. Federated rounds then fine-tune it with new data, typically live recordings from phones (step 4).
 
 ```bash
 python server/pretrain.py
@@ -68,12 +68,11 @@ uvicorn server.main:app --host 0.0.0.0 --port 8000
 
 *B. Federated training from scratch*
 
-v0 starts from random weights, and only clients train it. Use this to compare federated training with central pretraining.
+Skip `pretrain.py`: without `pretrained_v0.bin`, v0 starts from random weights and only clients train it. Use this to compare federated training with central pretraining. If you pretrained earlier, delete that file too.
 
 ```bash
-rm -f server/federative_har.db server/storage/model_v*.bin
-AUTO_PRETRAIN=0 PRETRAINED_WEIGHTS_PATH=server/storage/none.bin MIN_CLIENTS=10 \
-  uvicorn server.main:app --host 0.0.0.0 --port 8000
+rm -f server/federative_har.db server/storage/model_v*.bin server/storage/pretrained_v0.bin
+MIN_CLIENTS=10 uvicorn server.main:app --host 0.0.0.0 --port 8000
 ```
 
 In a second terminal, run 10 non-IID clients for 5 rounds:
@@ -85,7 +84,7 @@ done
 wait
 ```
 
-PowerShell users set the same variables with `$env:NAME = "value"` and launch the clients with `Start-Process`, as in `client/README.md`.
+PowerShell users set `MIN_CLIENTS` with `$env:MIN_CLIENTS = "10"` and launch the clients with `Start-Process`, as in `client/README.md`.
 
 In our runs, accuracy jumps from about 2% (random v0) to about 81% after the first round and then levels off at 82–85%. That's a few points below the 90% from central pretraining, on data that never left the clients. The **History** tab and `GET /api/v1/models/history` show the accuracy of each round.
 

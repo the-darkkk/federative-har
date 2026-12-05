@@ -8,7 +8,7 @@ The client reads the model dimensions from `GET /api/v1/model/latest`, currently
 
 ## 1. Start the Aggregation Server
 
-From the repo root, build the core, prepare the data, pretrain v0, then start the server:
+From the repo root, build the core, prepare the data, optionally pretrain v0, then start the server:
 
 ```bash
 python core/build.py
@@ -50,5 +50,5 @@ Upon the 3rd submission:
 2. Inspect `GET /api/v1/model/latest` in Swagger UI (`http://localhost:8000/docs`):
    - `version` advances from `0` to `1`.
    - `participants_count` equals `3`.
-   - `val_accuracy` reflects server-side holdout performance. Starting from the pretrained v0 (about 73%), one round of 5 epochs at learning rate 0.05 per client typically stays within about 1–2 points of v0. Starting from random weights (`AUTO_PRETRAIN=0` without `pretrained_v0.bin`), accuracy rises clearly.
+   - `val_accuracy` reflects server-side holdout performance. Starting from the pretrained v0 (about 90%), one round of 5 epochs at learning rate 0.05 per client typically stays within about 1–2 points of v0. Starting from random weights (no `pretrained_v0.bin`), accuracy rises clearly.
 3. Inspect `GET /api/v1/telemetry` to view submission metrics and training runtimes.

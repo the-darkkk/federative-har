@@ -27,6 +27,7 @@ import numpy as np
 from server import config, core_bridge
 
 TARGET_VAL_ACCURACY = 0.85
+DEFAULT_EPOCHS = 60
 
 
 @dataclass
@@ -59,7 +60,7 @@ def fold_standardization(weights: np.ndarray, mean: np.ndarray, std: np.ndarray)
 def pretrain(
     train_path: Path | str = config.CENTRALIZED_TRAIN_PATH,
     test_path: Optional[Path | str] = config.GLOBAL_TEST_PATH,
-    epochs: int = config.PRETRAIN_EPOCHS,
+    epochs: int = DEFAULT_EPOCHS,
     batch_size: int = 32,
     lr_max: float = 0.05,
     lr_min: float = 0.003,
@@ -123,7 +124,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Pretrain baseline v0 for federative_har")
     parser.add_argument("--train", type=Path, default=config.CENTRALIZED_TRAIN_PATH)
     parser.add_argument("--test", type=Path, default=config.GLOBAL_TEST_PATH)
-    parser.add_argument("--epochs", type=int, default=config.PRETRAIN_EPOCHS)
+    parser.add_argument("--epochs", type=int, default=DEFAULT_EPOCHS)
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--lr-max", type=float, default=0.05)
     parser.add_argument("--lr-min", type=float, default=0.003)

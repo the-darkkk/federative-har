@@ -17,8 +17,8 @@ python core/build.py --test
 # 2. Prepare the dataset: writes data/processed/**/*.npz with X [N, 31]
 python data/prepare_dataset.py
 
-# 3. Optional: pretrain the baseline model v0 (server/storage/pretrained_v0.bin).
-#    Skip it to start v0 from random weights.
+# 3. Pretrain the baseline model v0: writes server/storage/pretrained_v0.bin
+#    (or skip this and start with AUTO_PRETRAIN=1, which does it on first start)
 python server/pretrain.py
 
 # 4. Start the server
@@ -30,9 +30,10 @@ uvicorn server.main:app --host 0.0.0.0 --port 8000
 When the database is empty, the server creates v0 like this:
 
 1. If `server/storage/pretrained_v0.bin` exists and holds exactly 2438 floats, it becomes v0.
-2. Otherwise v0 starts from random weights (`fh_init_weights`, `INIT_SEED`).
+2. Otherwise, if `AUTO_PRETRAIN=1`, the server pretrains on `centralized_train.npz` at startup, which takes a few seconds, and saves `pretrained_v0.bin`.
+3. Otherwise (the default, `AUTO_PRETRAIN=0`) v0 starts from random weights (`fh_init_weights`, `INIT_SEED`).
 
-The server never pretrains on its own. Pretraining is an optional step: run `python server/pretrain.py` before the first start if you want a pretrained v0.
+To get a pretrained v0 without the flag, run `python server/pretrain.py` once before starting the server.
 
 In every case v0 is scored on `global_test.npz` and saved as `storage/model_v0.bin` together with a database record. The uvicorn log shows which source was used.
 
@@ -117,7 +118,9 @@ All settings are environment variables.
 | `STORAGE_DIR` | `server/storage` | Where `model_vN.bin` checkpoints are stored. |
 | `GLOBAL_TEST_PATH` | `data/processed/global_test.npz` | Test set the server scores models on. |
 | `CENTRALIZED_TRAIN_PATH` | `data/processed/centralized_train.npz` | Training set for pretraining. |
-| `PRETRAINED_WEIGHTS_PATH` | `server/storage/pretrained_v0.bin` | Pretrained baseline used as v0. |
+| `PRETRAINED_WEIGHTS_PATH` | `server/storage/pretrained_v0.bin` | Pretrained baseline, used as v0 whenever it exists. |
+| `AUTO_PRETRAIN` | `0` | `1`: if `pretrained_v0.bin` is missing, pretrain it on startup. `0`: v0 is random weights in that case. |
+| `PRETRAIN_EPOCHS` | `60` | Epochs for startup pretraining and the default for `pretrain.py`. |
 
 `WEIGHTS_COUNT` is calculated from the dimensions (`in*hid + hid + hid*out + out = 2438`) and checked against `fh_weights_len` in the C core.
 

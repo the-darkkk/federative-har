@@ -26,7 +26,12 @@ CENTRALIZED_TRAIN_PATH = Path(
     os.getenv("CENTRALIZED_TRAIN_PATH", str(REPO_ROOT / "data" / "processed" / "centralized_train.npz"))
 )
 
-# Pretrained baseline v0 (written by `python server/pretrain.py`)
+# Pretrained baseline v0 (written by `python server/pretrain.py` or by AUTO_PRETRAIN)
 PRETRAINED_WEIGHTS_PATH = Path(
     os.getenv("PRETRAINED_WEIGHTS_PATH", str(REPO_ROOT / "server" / "storage" / "pretrained_v0.bin"))
 )
+# A fresh database always uses pretrained_v0.bin as v0 when it exists. If it is
+# missing: AUTO_PRETRAIN=1 pretrains it on startup from centralized_train.npz,
+# AUTO_PRETRAIN=0 (default) starts v0 from random weights.
+AUTO_PRETRAIN = os.getenv("AUTO_PRETRAIN", "0") == "1"
+PRETRAIN_EPOCHS = int(os.getenv("PRETRAIN_EPOCHS", "60"))

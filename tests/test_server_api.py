@@ -365,15 +365,30 @@ def test_v0_ignores_wrong_size_pretrained_file(tmp_path, monkeypatch):
     assert np.array_equal(weights, core_bridge.generate_initial_weights(seed=config.INIT_SEED))
 
 
-def test_v0_random_without_pretrained_file(tmp_path, monkeypatch):
-    """Without pretrained_v0.bin the server never pretrains on its own: v0 is random init."""
+def test_v0_random_when_auto_pretrain_off(tmp_path, monkeypatch):
+    """With AUTO_PRETRAIN off (default) and no pretrained_v0.bin, v0 is random init."""
     path = tmp_path / "missing" / "pretrained_v0.bin"
     monkeypatch.setattr(config, "PRETRAINED_WEIGHTS_PATH", path)
 
-    meta, weights = _v0_meta_and_weights(tmp_path, monkeypatch, "no_pretrain")
+    meta, weights = _v0_meta_and_weights(tmp_path, monkeypatch, "auto_off")
     assert not path.exists()
     assert meta["weights_count"] == WEIGHTS_COUNT
     assert np.array_equal(weights, core_bridge.generate_initial_weights(seed=config.INIT_SEED))
+
+
+def test_v0_auto_pretrains_when_missing(tmp_path, monkeypatch):
+    """With AUTO_PRETRAIN on and no pretrained_v0.bin, the server pretrains on startup."""
+    if not config.CENTRALIZED_TRAIN_PATH.is_file():
+        pytest.skip("centralized_train.npz missing (run data/prepare_dataset.py)")
+    path = tmp_path / "auto" / "pretrained_v0.bin"
+    monkeypatch.setattr(config, "PRETRAINED_WEIGHTS_PATH", path)
+    monkeypatch.setattr(config, "AUTO_PRETRAIN", True)
+    monkeypatch.setattr(config, "PRETRAIN_EPOCHS", 2)
+
+    meta, weights = _v0_meta_and_weights(tmp_path, monkeypatch, "auto")
+    assert path.is_file() and path.stat().st_size == WEIGHTS_BYTES
+    assert np.array_equal(weights, np.frombuffer(path.read_bytes(), dtype=np.float32))
+    assert meta["val_accuracy"] is not None and meta["val_accuracy"] > 0.5
 
 
 def test_startup_rejects_stale_dimension_model(tmp_path, monkeypatch):

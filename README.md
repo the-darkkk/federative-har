@@ -112,6 +112,15 @@ python -m pytest
 cd client/flutter_app && flutter analyze && flutter test
 ```
 
+**Charts and benchmarks**
+
+```bash
+python analytics/run_benchmarks.py
+python analytics/analyze_prod_db.py
+```
+
+Both write 300 DPI PNGs to `analytics/output/`; see `analytics/README.md`.
+
 **Reset the server**
 
 Do this before a new experiment, or after changing the model or the features.
@@ -128,6 +137,7 @@ rm -f server/federative_har.db server/storage/model_v*.bin
 | [`data/README.md`](data/README.md) | Dataset processing and output files |
 | [`server/README.md`](server/README.md) | Startup behaviour, pretraining, configuration, API |
 | [`client/README.md`](client/README.md) | Dummy client, Android app setup, Wi-Fi connection, live fine-tuning |
+| [`analytics/README.md`](analytics/README.md) | Benchmark and production charts for the thesis |
 
 ## Dataset attribution
 

@@ -52,3 +52,6 @@ client/flutter_app/android/local.properties
 client/flutter_app/android/app/.cxx/
 *.apk
 *.aab
+
+# Analytics output (charts, summaries, release APK copies)
+analytics/output/

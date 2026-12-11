@@ -53,5 +53,8 @@ client/flutter_app/android/app/.cxx/
 *.apk
 *.aab
 
-# Analytics output (charts, summaries, release APK copies)
+# Analytics output (charts and summaries)
 analytics/output/
+
+# Release artifacts (APKs, release notes)
+dist/

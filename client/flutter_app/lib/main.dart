@@ -14,15 +14,23 @@ import 'package:flutter_app/services/fl_api_client.dart';
 import 'package:flutter_app/services/model_manager.dart';
 import 'package:flutter_app/services/round_status_tracker.dart';
 import 'package:flutter_app/services/sensor_service.dart';
+import 'package:flutter_app/services/seasonal_controller.dart';
 import 'package:flutter_app/services/theme_controller.dart';
+import 'package:flutter_app/widgets/seasonal_snow_overlay.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final themeController = ThemeController();
   await themeController.load();
+  final seasonalController = SeasonalController();
+  await seasonalController.load();
   final appVersion = await AppVersion.load();
   runApp(
-    FederativeHarApp(themeController: themeController, appVersion: appVersion),
+    FederativeHarApp(
+      themeController: themeController,
+      seasonalController: seasonalController,
+      appVersion: appVersion,
+    ),
   );
 }
 
@@ -30,11 +38,13 @@ class FederativeHarApp extends StatelessWidget {
   static const Color seedColor = Color(0xFF3F51B5);
 
   final ThemeController themeController;
+  final SeasonalController seasonalController;
   final AppVersion appVersion;
 
   const FederativeHarApp({
     super.key,
     required this.themeController,
+    required this.seasonalController,
     required this.appVersion,
   });
 
@@ -62,8 +72,22 @@ class FederativeHarApp extends StatelessWidget {
             theme: _buildTheme(lightDynamic, Brightness.light),
             darkTheme: _buildTheme(darkDynamic, Brightness.dark),
             themeMode: themeController.mode,
+            builder: (context, child) => Stack(
+              children: [
+                ?child,
+                Positioned.fill(
+                  child: ListenableBuilder(
+                    listenable: seasonalController,
+                    builder: (context, _) => SeasonalSnowOverlay(
+                      enabled: seasonalController.isSnowVisible,
+                    ),
+                  ),
+                ),
+              ],
+            ),
             home: HomeShell(
               themeController: themeController,
+              seasonalController: seasonalController,
               appVersion: appVersion,
             ),
           ),
@@ -75,11 +99,13 @@ class FederativeHarApp extends StatelessWidget {
 
 class HomeShell extends StatefulWidget {
   final ThemeController themeController;
+  final SeasonalController seasonalController;
   final AppVersion appVersion;
 
   const HomeShell({
     super.key,
     required this.themeController,
+    required this.seasonalController,
     required this.appVersion,
   });
 
@@ -205,6 +231,7 @@ class _HomeShellState extends State<HomeShell> {
         apiClient: _apiClient,
         logger: _logger,
         themeController: widget.themeController,
+        seasonalController: widget.seasonalController,
         appVersion: widget.appVersion,
       ),
     ];

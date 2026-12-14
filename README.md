@@ -4,23 +4,24 @@ Federated learning for human activity recognition (HAR) on phones. Each device t
 
 The model recognises 6 activities: Downstairs, Upstairs, Walking, Jogging, Sitting and Standing. Accelerometer and gyroscope data (6-axis IMU) is sampled at 50 Hz and cut into 2.56 s windows of 128 samples. Each window is reduced to 31 features, which feed an MLP with 31 inputs, 64 hidden units and 6 outputs (`31 -> 64 -> 6`, 2438 weights).
 
-- **Repository:** https://github.com/the-darkkk/federative-har
-- **Prebuilt Android APK (ARM64):** https://github.com/the-darkkk/federative-har/releases
+- [GitHub Repository](https://github.com/the-darkkk/federative-har)
+- [GitHub Releases (APK)](https://github.com/the-darkkk/federative-har/releases): prebuilt Android ARM64 APK
 
 ## Project information
 
-| | |
+> Coursework project developed at the Faculty of Electronics and Computer Technologies, Ivan Franko National University of Lviv (LNU).
+
+| Field | Details |
 |---|---|
-| **Author** | Oleksandr Hargas (Гаргас О. Я.) |
-| **Group** | FeI-32 (ФеІ-32) |
-| **Supervisor** | Assistant Patynko A. M. (ас. Патинко А. М.) |
-| **Date** | December 2026 |
+| **Author** | O. Harhas |
+| **Supervisor** | Assistant A. Patynko |
+| **Year** | 2026 |
 | **Project type** | Cross-platform federated learning system for human activity recognition |
-| **Tech stack** | C (C99), Python 3.10+, FastAPI, SQLite, NumPy, Flutter / Dart (`dart:ffi`) |
+| **Tech stack** | C, Python 3.10+, FastAPI, SQLite, NumPy, Flutter / Dart (`dart:ffi`) |
 
 ## What's implemented
 
-- **C99 core (`core/`)**
+- **C core (`core/`)**
   - One dependency-free library: feature extraction, inference and SGD training.
   - The server, the data pipeline and both clients use this same code, so every part computes identical features and gradients.
 - **Data pipeline (`data/`)**
@@ -51,16 +52,16 @@ The model recognises 6 activities: Downstairs, Upstairs, Walking, Jogging, Sitti
 
 | Directory | Purpose | Documentation |
 |---|---|---|
-| `core/` | C99 library: features, MLP inference and SGD (`federative_har.c/.h`), `build.py`, tests. README: feature list, C API, weight layout | https://github.com/the-darkkk/federative-har/blob/main/core/README.md |
-| `data/` | `prepare_dataset.py`: MotionSense → `data/processed/*.npz` (31 features per window). README: dataset processing and output files | https://github.com/the-darkkk/federative-har/blob/main/data/README.md |
-| `server/` | FastAPI FedAvg server, SQLite models and telemetry, `pretrain.py`. README: startup behaviour, pretraining, configuration, API | https://github.com/the-darkkk/federative-har/blob/main/server/README.md |
-| `client/dummy/` | Python client that trains on an `.npz` shard | https://github.com/the-darkkk/federative-har/blob/main/client/README.md |
-| `client/flutter_app/` | Android app; `native/CMakeLists.txt` builds `core/` for the APK. README: Android app setup, Wi-Fi connection, live fine-tuning | https://github.com/the-darkkk/federative-har/blob/main/client/README.md |
-| `analytics/` | Benchmark and production charts, phone parity verifier. README: what each chart shows | https://github.com/the-darkkk/federative-har/blob/main/analytics/README.md |
-| `tests/` | pytest suite for the core bindings, server and dummy client | https://github.com/the-darkkk/federative-har/blob/main/server/README.md#5-tests |
+| `core/` | C library: features, MLP inference and SGD (`federative_har.c/.h`), `build.py`, tests | [core/README.md](https://github.com/the-darkkk/federative-har/blob/main/core/README.md) |
+| `data/` | `prepare_dataset.py`: MotionSense → `data/processed/*.npz` (31 features per window) | [data/README.md](https://github.com/the-darkkk/federative-har/blob/main/data/README.md) |
+| `server/` | FastAPI FedAvg server, SQLite models and telemetry, `pretrain.py` | [server/README.md](https://github.com/the-darkkk/federative-har/blob/main/server/README.md) |
+| `client/dummy/` | Python client that trains on an `.npz` shard | [client/README.md](https://github.com/the-darkkk/federative-har/blob/main/client/README.md) |
+| `client/flutter_app/` | Android app; `native/CMakeLists.txt` builds `core/` for the APK | [client/README.md](https://github.com/the-darkkk/federative-har/blob/main/client/README.md) |
+| `analytics/` | Benchmark and production charts, phone parity verifier | [analytics/README.md](https://github.com/the-darkkk/federative-har/blob/main/analytics/README.md) |
+| `tests/` | pytest suite for the core bindings, server and dummy client | [tests/](https://github.com/the-darkkk/federative-har/tree/main/tests) |
 
 ```
-core/        C99 library: features, MLP inference and SGD (federative_har.c/.h), build.py, tests
+core/        C library: features, MLP inference and SGD (federative_har.c/.h), build.py, tests
 data/        prepare_dataset.py: MotionSense -> data/processed/*.npz (31 features per window)
 server/      FastAPI FedAvg server, SQLite models and telemetry, pretrain.py
 client/
@@ -107,7 +108,7 @@ cmake -S client/flutter_app/native -B build-android -G Ninja \
 cmake --build build-android      # -> build-android/libfederative_har.so
 ```
 
-Details: https://github.com/the-darkkk/federative-har/blob/main/core/README.md
+Details: [core/README.md](https://github.com/the-darkkk/federative-har/blob/main/core/README.md)
 
 ### 2. Prepare the dataset
 
@@ -117,7 +118,7 @@ This downloads MotionSense if it's missing and writes `data/processed/`.
 python data/prepare_dataset.py
 ```
 
-Details: https://github.com/the-darkkk/federative-har/blob/main/data/README.md
+Details: [data/README.md](https://github.com/the-darkkk/federative-har/blob/main/data/README.md)
 
 ### 3. Start the server: pick a scenario
 
@@ -156,11 +157,11 @@ In our runs, accuracy jumps from about 2% (random v0) to about 81% after the fir
 
 The API docs are at `http://localhost:8000/docs`. To switch scenarios, reset the server (step 6).
 
-Details: https://github.com/the-darkkk/federative-har/blob/main/server/README.md and https://github.com/the-darkkk/federative-har/blob/main/client/README.md
+Details: [server/README.md](https://github.com/the-darkkk/federative-har/blob/main/server/README.md) and [client/README.md](https://github.com/the-darkkk/federative-har/blob/main/client/README.md)
 
 ### 4. Install the Android app
 
-**Option 1: prebuilt APK (recommended).** Download `federative-har-v<version>-arm64.apk` from https://github.com/the-darkkk/federative-har/releases and install it. This needs no Android Studio, Flutter or NDK. Install it either way:
+**Option 1: prebuilt APK (recommended).** Download `federative-har-v<version>-arm64.apk` from [GitHub Releases](https://github.com/the-darkkk/federative-har/releases) and install it. This needs no Android Studio, Flutter or NDK. Install it either way:
 
 - open the file on the phone (allow installs from unknown sources)
 - or run `adb install -r federative-har-v<version>-arm64.apk` from a PC
@@ -187,7 +188,7 @@ In the app, open **Settings**, enter `http://<PC LAN IP>:8000` and tap **Connect
 - **Dataset mode:** import the `.npz` shard and train on it. The phone acts as one more client, like the dummy ones in scenario B.
 - **Live Sensor mode:** record your own labelled windows. Pick an activity, tap **Record 20 Windows** and do that activity with the phone in your pocket. Record at least 2 activities, then tap **Train & Submit Weights**. The phone fine-tunes the global model on how you move, which is the main use of scenario A.
 
-Details: https://github.com/the-darkkk/federative-har/blob/main/client/README.md
+Details: [client/README.md](https://github.com/the-darkkk/federative-har/blob/main/client/README.md)
 
 ### 5. Export a training report, check parity and run the benchmarks
 
@@ -217,7 +218,7 @@ python -m pytest
 cd client/flutter_app && flutter analyze && flutter test
 ```
 
-Details: https://github.com/the-darkkk/federative-har/blob/main/analytics/README.md
+Details: [analytics/README.md](https://github.com/the-darkkk/federative-har/blob/main/analytics/README.md)
 
 ### 6. Reset the server
 
@@ -227,7 +228,7 @@ Do this before a new experiment, or after changing the model or the features.
 rm -f server/federative_har.db server/storage/model_v*.bin
 ```
 
-Details: https://github.com/the-darkkk/federative-har/blob/main/server/README.md#2-resetting-state
+Details: [server/README.md](https://github.com/the-darkkk/federative-har/blob/main/server/README.md#2-resetting-state)
 
 ## REST API
 
@@ -290,7 +291,7 @@ Other responses:
 
 The server also has `GET /api/v1/health`, `GET /api/v1/round/status` and `GET /api/v1/telemetry`.
 
-Details: https://github.com/the-darkkk/federative-har/blob/main/server/README.md
+Details: [server/README.md](https://github.com/the-darkkk/federative-har/blob/main/server/README.md)
 
 ## Using the mobile app
 
@@ -311,11 +312,13 @@ Details: https://github.com/the-darkkk/federative-har/blob/main/server/README.md
 
 ## Screenshots
 
-![Monitor tab: live recognition with class probabilities, IMU telemetry and step counter](docs/screenshot_2.png)
-
-![Train tab: Live Sensor mode with a two-class replay buffer, epochs and learning rate](docs/screenshot_1.png)
-
-![History tab: validation accuracy and average loss across model versions v0–v18](docs/screenshot_0.png)
+<table>
+  <tr>
+    <td align="center"><img src="docs/screenshot_2.png" width="230" alt="Monitor tab"><br><sub>Monitor: live recognition, IMU telemetry, step counter</sub></td>
+    <td align="center"><img src="docs/screenshot_1.png" width="230" alt="Train tab"><br><sub>Train: Live Sensor mode with a two-class replay buffer</sub></td>
+    <td align="center"><img src="docs/screenshot_0.png" width="230" alt="History tab"><br><sub>History: accuracy and loss across versions v0–v18</sub></td>
+  </tr>
+</table>
 
 ## Dataset attribution
 

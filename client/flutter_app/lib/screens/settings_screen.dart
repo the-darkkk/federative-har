@@ -7,6 +7,7 @@ import 'package:flutter_app/services/comm_logger.dart';
 import 'package:flutter_app/services/fl_api_client.dart';
 import 'package:flutter_app/services/model_manager.dart';
 import 'package:flutter_app/services/round_status_tracker.dart';
+import 'package:flutter_app/services/seasonal_controller.dart';
 import 'package:flutter_app/services/theme_controller.dart';
 import 'package:flutter_app/services/training_report.dart';
 
@@ -15,6 +16,7 @@ class SettingsScreen extends StatefulWidget {
   final FlApiClient apiClient;
   final CommLogger logger;
   final ThemeController themeController;
+  final SeasonalController seasonalController;
   final AppVersion appVersion;
   final RoundStatusTracker roundTracker;
   final TrainingReportStore reportStore;
@@ -25,6 +27,7 @@ class SettingsScreen extends StatefulWidget {
     required this.apiClient,
     required this.logger,
     required this.themeController,
+    required this.seasonalController,
     required this.appVersion,
     required this.roundTracker,
     required this.reportStore,
@@ -229,6 +232,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ],
           ),
+          if (widget.seasonalController.isSnowSeasonActive)
+            ListenableBuilder(
+              listenable: widget.seasonalController,
+              builder: (context, _) => SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                secondary: const Icon(Icons.ac_unit),
+                title: const Text('Seasonal Snowfall'),
+                subtitle: const Text('Winter overlay (Dec 10 – Jan 10)'),
+                value: widget.seasonalController.snowEnabled,
+                onChanged: widget.seasonalController.setSnowEnabled,
+              ),
+            ),
           const SizedBox(height: 12),
           Row(
             children: [

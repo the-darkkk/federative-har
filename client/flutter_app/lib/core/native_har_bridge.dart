@@ -6,7 +6,11 @@ import 'dart:typed_data';
 import 'package:ffi/ffi.dart';
 
 // C function signatures
-typedef _FhWeightsLenC = Int32 Function(Int32 inDim, Int32 hidDim, Int32 outDim);
+typedef _FhWeightsLenC = Int32 Function(
+  Int32 inDim,
+  Int32 hidDim,
+  Int32 outDim,
+);
 typedef _FhWeightsLenDart = int Function(int inDim, int hidDim, int outDim);
 
 typedef _FhInitWeightsC = Void Function(
@@ -93,7 +97,8 @@ class HarConstants {
   static const int outDim = 6;
 
   /// 31 * 64 + 64 + 64 * 6 + 6 = 2438 floats (9752 bytes).
-  static const int weightsCount = inDim * hidDim + hidDim + hidDim * outDim + outDim;
+  static const int weightsCount =
+      inDim * hidDim + hidDim + hidDim * outDim + outDim;
   static const int weightsByteSize = weightsCount * 4;
   static const double gravityMs2 = 9.80665;
 
@@ -115,6 +120,72 @@ class HarConstants {
   ];
 }
 
+/// The 32-bit LCG used by the C core (fh_init_weights):
+/// state = state * 1664525 + 1013904223 (mod 2^32).
+///
+/// Training shuffles with it instead of dart:math Random, so that
+/// analytics/run_benchmarks.py can replay the exact batch order on a PC from
+/// the recorded seed and compare the resulting weights element by element.
+class PortableLcg {
+  int _state;
+
+  PortableLcg(int seed) : _state = seed & 0xFFFFFFFF;
+
+  int nextUint32() {
+    _state = (_state * 1664525 + 1013904223) & 0xFFFFFFFF;
+    return _state;
+  }
+
+  /// Uniform double in [0, 1).
+  double nextUnit() => nextUint32() / 4294967296.0;
+
+  /// In-place Fisher-Yates: for i = n-1 down to 1, swap i with next() % (i+1).
+  void shuffle(List<int> list) {
+    for (var i = list.length - 1; i > 0; i--) {
+      final j = nextUint32() % (i + 1);
+      final tmp = list[i];
+      list[i] = list[j];
+      list[j] = tmp;
+    }
+  }
+}
+
+/// Deterministic synthetic IMU windows for the cross-platform parity check.
+///
+/// Draws from [PortableLcg] seeded with [seed]: for each window, 128 x 3
+/// accelerometer values (u - 0.5) * 4.0 (g), then 128 x 3 gyroscope values
+/// (u - 0.5) * 6.0 (rad/s), rounded to float32. Preprocess them with scales
+/// 1.0 / 1.0. analytics/run_benchmarks.py generates the same windows.
+class ImuParityWindows {
+  static const int count = 32;
+  static const int seed = 42;
+
+  final List<Float32List> accel;
+  final List<Float32List> gyro;
+
+  ImuParityWindows._(this.accel, this.gyro);
+
+  factory ImuParityWindows.generate() {
+    final rng = PortableLcg(seed);
+    const n = HarConstants.windowLen * 3;
+    final accel = <Float32List>[];
+    final gyro = <Float32List>[];
+    for (var w = 0; w < count; w++) {
+      final a = Float32List(n);
+      for (var i = 0; i < n; i++) {
+        a[i] = (rng.nextUnit() - 0.5) * 4.0;
+      }
+      final g = Float32List(n);
+      for (var i = 0; i < n; i++) {
+        g[i] = (rng.nextUnit() - 0.5) * 6.0;
+      }
+      accel.add(a);
+      gyro.add(g);
+    }
+    return ImuParityWindows._(accel, gyro);
+  }
+}
+
 class TrainTaskParams {
   final Float32List initialWeights;
   final Float32List flatX;
@@ -128,6 +199,9 @@ class TrainTaskParams {
   final double learningRate;
   final int seed;
 
+  /// Also measure per-class accuracy, latencies and the IMU parity check.
+  final bool collectDiagnostics;
+
   const TrainTaskParams({
     required this.initialWeights,
     required this.flatX,
@@ -140,6 +214,36 @@ class TrainTaskParams {
     this.batchSize = 32,
     this.learningRate = 0.05,
     this.seed = 42,
+    this.collectDiagnostics = false,
+  });
+}
+
+/// Extra measurements for the exportable training report.
+class TrainDiagnostics {
+  /// Accuracy per class on the training windows; null for absent classes.
+  final List<double?> perClassAccuracyBefore;
+  final List<double?> perClassAccuracyAfter;
+
+  /// Forward pass over all training windows with the final weights.
+  final double inferenceTimeMs;
+
+  /// Batch size -> median ms of one fh_train_batch call and of predicting
+  /// that many windows with fh_predict.
+  final Map<int, ({double trainBatchMs, double predictMs})> batchLatencyMs;
+
+  /// [ImuParityWindows.count] x inDim features from fh_preprocess_imu_window.
+  final Float32List parityFeatures;
+
+  /// fh_predict(final weights, parity features): count x outDim.
+  final Float32List parityProbabilities;
+
+  const TrainDiagnostics({
+    required this.perClassAccuracyBefore,
+    required this.perClassAccuracyAfter,
+    required this.inferenceTimeMs,
+    required this.batchLatencyMs,
+    required this.parityFeatures,
+    required this.parityProbabilities,
   });
 }
 
@@ -149,6 +253,7 @@ class TrainTaskResult {
   final double postAcc;
   final double finalLoss;
   final double trainTimeMs;
+  final TrainDiagnostics? diagnostics;
 
   const TrainTaskResult({
     required this.updatedWeights,
@@ -156,6 +261,7 @@ class TrainTaskResult {
     required this.postAcc,
     required this.finalLoss,
     required this.trainTimeMs,
+    this.diagnostics,
   });
 }
 
@@ -164,92 +270,55 @@ class TrainTaskResult {
 TrainTaskResult runTrainingIsolate(TrainTaskParams params) {
   final bridge = NativeHarBridge();
   final wLen = params.initialWeights.length;
-  final n = params.numSamples;
-  final inDim = params.inDim;
-  final hidDim = params.hidDim;
-  final outDim = params.outDim;
-  final batchSize = params.batchSize;
-
   final wPtr = calloc<Float>(wLen);
-  final xBatchPtr = calloc<Float>(batchSize * inDim);
-  final yBatchPtr = calloc<Int32>(batchSize);
 
   try {
     wPtr.asTypedList(wLen).setAll(0, params.initialWeights);
+    final before = bridge._evaluateDetailed(wPtr, params.flatX, params.labels);
 
-    final preAcc = bridge.evaluateAccuracy(
+    final loop = bridge._trainLoop(
       wPtr,
       params.flatX,
       params.labels,
-      inDim: inDim,
-      hidDim: hidDim,
-      outDim: outDim,
+      epochs: params.epochs,
+      batchSize: params.batchSize,
+      lr: params.learningRate,
+      seed: params.seed,
     );
-
-    final rng = Random(params.seed);
-    final indices = List<int>.generate(n, (i) => i);
-    final xBatchView = xBatchPtr.asTypedList(batchSize * inDim);
-    final yBatchView = yBatchPtr.asTypedList(batchSize);
 
     final sw = Stopwatch()..start();
-    var finalEpochLoss = 0.0;
-
-    for (var epoch = 0; epoch < params.epochs; epoch++) {
-      indices.shuffle(rng);
-      var epochLossSum = 0.0;
-      var numBatches = 0;
-
-      for (var start = 0; start < n; start += batchSize) {
-        final end = (start + batchSize < n) ? start + batchSize : n;
-        final bs = end - start;
-        for (var b = 0; b < bs; b++) {
-          final idx = indices[start + b];
-          xBatchView.setRange(
-            b * inDim,
-            (b + 1) * inDim,
-            params.flatX,
-            idx * inDim,
-          );
-          yBatchView[b] = params.labels[idx];
-        }
-        final loss = bridge._trainBatch(
-          wPtr,
-          xBatchPtr,
-          yBatchPtr,
-          bs,
-          inDim,
-          hidDim,
-          outDim,
-          params.learningRate,
-        );
-        epochLossSum += loss;
-        numBatches++;
-      }
-      finalEpochLoss = epochLossSum / max(1, numBatches);
-    }
-
+    final after = bridge._evaluateDetailed(wPtr, params.flatX, params.labels);
     sw.stop();
-    final postAcc = bridge.evaluateAccuracy(
-      wPtr,
-      params.flatX,
-      params.labels,
-      inDim: inDim,
-      hidDim: hidDim,
-      outDim: outDim,
-    );
     final updatedWeights = Float32List.fromList(wPtr.asTypedList(wLen));
+
+    TrainDiagnostics? diagnostics;
+    if (params.collectDiagnostics) {
+      final parityFeatures = bridge._parityFeatures();
+      diagnostics = TrainDiagnostics(
+        perClassAccuracyBefore: before.perClass,
+        perClassAccuracyAfter: after.perClass,
+        inferenceTimeMs: sw.elapsedMicroseconds / 1000.0,
+        batchLatencyMs: bridge._measureBatchLatency(
+          params.initialWeights,
+          params.flatX,
+          params.labels,
+          params.learningRate,
+        ),
+        parityFeatures: parityFeatures,
+        parityProbabilities: bridge._predictMany(wPtr, parityFeatures),
+      );
+    }
 
     return TrainTaskResult(
       updatedWeights: updatedWeights,
-      preAcc: preAcc,
-      postAcc: postAcc,
-      finalLoss: finalEpochLoss,
-      trainTimeMs: sw.elapsedMicroseconds / 1000.0,
+      preAcc: before.accuracy,
+      postAcc: after.accuracy,
+      finalLoss: loop.finalLoss,
+      trainTimeMs: loop.trainTimeMs,
+      diagnostics: diagnostics,
     );
   } finally {
     calloc.free(wPtr);
-    calloc.free(xBatchPtr);
-    calloc.free(yBatchPtr);
   }
 }
 
@@ -516,48 +585,71 @@ class NativeHarBridge {
     double lr = 0.05,
     int seed = 42,
   }) {
-    final n = labels.length;
+    final wLen = initialWeights.length;
+    final wPtr = calloc<Float>(wLen);
+    try {
+      wPtr.asTypedList(wLen).setAll(0, initialWeights);
+      final preAcc = evaluateAccuracy(wPtr, flatFeatures, labels);
+      final loop = _trainLoop(
+        wPtr,
+        flatFeatures,
+        labels,
+        epochs: epochs,
+        batchSize: batchSize,
+        lr: lr,
+        seed: seed,
+      );
+      final postAcc = evaluateAccuracy(wPtr, flatFeatures, labels);
+      return TrainResult(
+        preAcc: preAcc,
+        postAcc: postAcc,
+        finalLoss: loop.finalLoss,
+        trainTimeMs: loop.trainTimeMs,
+        updatedWeights: Float32List.fromList(wPtr.asTypedList(wLen)),
+      );
+    } finally {
+      calloc.free(wPtr);
+    }
+  }
+
+  /// Mini-batch SGD on [wPtr] in place. Each epoch shuffles the window order
+  /// with [PortableLcg] seeded once with [seed] (the generator carries over
+  /// between epochs), then feeds consecutive batches to fh_train_batch.
+  ({double finalLoss, double trainTimeMs}) _trainLoop(
+    Pointer<Float> wPtr,
+    Float32List flatX,
+    Int32List labels, {
+    required int epochs,
+    required int batchSize,
+    required double lr,
+    required int seed,
+  }) {
     const inDim = HarConstants.inDim;
     const hidDim = HarConstants.hidDim;
     const outDim = HarConstants.outDim;
-    final wLen = initialWeights.length;
-
-    final wPtr = calloc<Float>(wLen);
+    final n = labels.length;
     final xBatchPtr = calloc<Float>(batchSize * inDim);
     final yBatchPtr = calloc<Int32>(batchSize);
-
     try {
-      wPtr.asTypedList(wLen).setAll(0, initialWeights);
-
-      final preAcc = evaluateAccuracy(wPtr, flatFeatures, labels);
-      final rng = Random(seed);
-      final indices = List<int>.generate(n, (i) => i);
-
       final xBatchView = xBatchPtr.asTypedList(batchSize * inDim);
       final yBatchView = yBatchPtr.asTypedList(batchSize);
-
+      final rng = PortableLcg(seed);
+      final indices = List<int>.generate(n, (i) => i);
       final sw = Stopwatch()..start();
       var finalEpochLoss = 0.0;
 
       for (var epoch = 0; epoch < epochs; epoch++) {
-        indices.shuffle(rng);
+        rng.shuffle(indices);
         var epochLossSum = 0.0;
         var numBatches = 0;
-
         for (var start = 0; start < n; start += batchSize) {
-          final end = (start + batchSize < n) ? start + batchSize : n;
-          final bs = end - start;
+          final bs = min(batchSize, n - start);
           for (var b = 0; b < bs; b++) {
             final idx = indices[start + b];
-            xBatchView.setRange(
-              b * inDim,
-              (b + 1) * inDim,
-              flatFeatures,
-              idx * inDim,
-            );
+            xBatchView.setRange(b * inDim, (b + 1) * inDim, flatX, idx * inDim);
             yBatchView[b] = labels[idx];
           }
-          final loss = _trainBatch(
+          epochLossSum += _trainBatch(
             wPtr,
             xBatchPtr,
             yBatchPtr,
@@ -567,27 +659,163 @@ class NativeHarBridge {
             outDim,
             lr,
           );
-          epochLossSum += loss;
           numBatches++;
         }
         finalEpochLoss = epochLossSum / max(1, numBatches);
       }
-
       sw.stop();
-      final postAcc = evaluateAccuracy(wPtr, flatFeatures, labels);
-      final updatedWeights = Float32List.fromList(wPtr.asTypedList(wLen));
-
-      return TrainResult(
-        preAcc: preAcc,
-        postAcc: postAcc,
+      return (
         finalLoss: finalEpochLoss,
         trainTimeMs: sw.elapsedMicroseconds / 1000.0,
-        updatedWeights: updatedWeights,
       );
     } finally {
-      calloc.free(wPtr);
       calloc.free(xBatchPtr);
       calloc.free(yBatchPtr);
     }
+  }
+
+  /// Overall and per-class accuracy (null for classes with no windows).
+  ({double accuracy, List<double?> perClass}) _evaluateDetailed(
+    Pointer<Float> wPtr,
+    Float32List flatX,
+    Int32List labels,
+  ) {
+    const inDim = HarConstants.inDim;
+    const outDim = HarConstants.outDim;
+    final n = labels.length;
+    final correct = List<int>.filled(outDim, 0);
+    final total = List<int>.filled(outDim, 0);
+    final fPtr = calloc<Float>(inDim);
+    final pPtr = calloc<Float>(outDim);
+    try {
+      final fView = fPtr.asTypedList(inDim);
+      final pView = pPtr.asTypedList(outDim);
+      for (var i = 0; i < n; i++) {
+        fView.setRange(0, inDim, flatX, i * inDim);
+        _predict(wPtr, fPtr, pPtr, inDim, HarConstants.hidDim, outDim);
+        var best = 0;
+        for (var k = 1; k < outDim; k++) {
+          if (pView[k] > pView[best]) best = k;
+        }
+        final y = labels[i];
+        if (y >= 0 && y < outDim) {
+          total[y]++;
+          if (best == y) correct[y]++;
+        }
+      }
+    } finally {
+      calloc.free(fPtr);
+      calloc.free(pPtr);
+    }
+    final sumCorrect = correct.fold<int>(0, (a, b) => a + b);
+    return (
+      accuracy: n == 0 ? 0.0 : sumCorrect / n,
+      perClass: List<double?>.generate(
+        outDim,
+        (k) => total[k] == 0 ? null : correct[k] / total[k],
+      ),
+    );
+  }
+
+  /// Median latency of one fh_train_batch call (on a copy of [weights]) and
+  /// of fh_predict over the same windows, for batch sizes 32..256 that fit.
+  Map<int, ({double trainBatchMs, double predictMs})> _measureBatchLatency(
+    Float32List weights,
+    Float32List flatX,
+    Int32List labels,
+    double lr, {
+    int repeats = 15,
+  }) {
+    const inDim = HarConstants.inDim;
+    const hidDim = HarConstants.hidDim;
+    const outDim = HarConstants.outDim;
+    const sizes = [32, 64, 128, 256];
+    final n = labels.length;
+    final out = <int, ({double trainBatchMs, double predictMs})>{};
+    final maxSize = sizes.where((s) => s <= n).fold<int>(0, max);
+    if (maxSize == 0) return out;
+
+    final wPtr = calloc<Float>(weights.length);
+    final xPtr = calloc<Float>(maxSize * inDim);
+    final yPtr = calloc<Int32>(maxSize);
+    final pPtr = calloc<Float>(outDim);
+    try {
+      xPtr.asTypedList(maxSize * inDim).setRange(0, maxSize * inDim, flatX);
+      yPtr.asTypedList(maxSize).setRange(0, maxSize, labels);
+      final wView = wPtr.asTypedList(weights.length);
+      for (final s in sizes.where((s) => s <= n)) {
+        final train = <double>[];
+        final pred = <double>[];
+        for (var r = 0; r < repeats; r++) {
+          wView.setAll(0, weights);
+          final sw = Stopwatch()..start();
+          _trainBatch(wPtr, xPtr, yPtr, s, inDim, hidDim, outDim, lr);
+          sw.stop();
+          train.add(sw.elapsedMicroseconds / 1000.0);
+
+          wView.setAll(0, weights);
+          sw
+            ..reset()
+            ..start();
+          for (var i = 0; i < s; i++) {
+            _predict(wPtr, xPtr + i * inDim, pPtr, inDim, hidDim, outDim);
+          }
+          sw.stop();
+          pred.add(sw.elapsedMicroseconds / 1000.0);
+        }
+        out[s] = (trainBatchMs: _median(train), predictMs: _median(pred));
+      }
+    } finally {
+      calloc.free(wPtr);
+      calloc.free(xPtr);
+      calloc.free(yPtr);
+      calloc.free(pPtr);
+    }
+    return out;
+  }
+
+  /// fh_preprocess_imu_window on [ImuParityWindows] with scales 1.0 / 1.0.
+  Float32List _parityFeatures() {
+    final windows = ImuParityWindows.generate();
+    final out = Float32List(ImuParityWindows.count * featureDim);
+    for (var w = 0; w < ImuParityWindows.count; w++) {
+      final f = preprocessImuWindow(
+        windows.accel[w],
+        windows.gyro[w],
+        accelScaleToG: 1.0,
+        gyroScaleToRads: 1.0,
+      );
+      out.setRange(w * featureDim, (w + 1) * featureDim, f);
+    }
+    return out;
+  }
+
+  /// Class probabilities for each row of [flatFeatures] ([N * inDim]).
+  Float32List _predictMany(Pointer<Float> wPtr, Float32List flatFeatures) {
+    const inDim = HarConstants.inDim;
+    const outDim = HarConstants.outDim;
+    final n = flatFeatures.length ~/ inDim;
+    final out = Float32List(n * outDim);
+    final fPtr = calloc<Float>(inDim);
+    final pPtr = calloc<Float>(outDim);
+    try {
+      final fView = fPtr.asTypedList(inDim);
+      final pView = pPtr.asTypedList(outDim);
+      for (var i = 0; i < n; i++) {
+        fView.setRange(0, inDim, flatFeatures, i * inDim);
+        _predict(wPtr, fPtr, pPtr, inDim, HarConstants.hidDim, outDim);
+        out.setRange(i * outDim, (i + 1) * outDim, pView);
+      }
+    } finally {
+      calloc.free(fPtr);
+      calloc.free(pPtr);
+    }
+    return out;
+  }
+
+  static double _median(List<double> values) {
+    final s = [...values]..sort();
+    final m = s.length ~/ 2;
+    return s.length.isOdd ? s[m] : (s[m - 1] + s[m]) / 2;
   }
 }

@@ -8,6 +8,7 @@ import 'package:flutter_app/screens/monitor_screen.dart';
 import 'package:flutter_app/screens/train_screen.dart';
 import 'package:flutter_app/services/app_version.dart';
 import 'package:flutter_app/services/comm_logger.dart';
+import 'package:flutter_app/services/training_report.dart';
 import 'package:flutter_app/services/dataset_manager.dart';
 import 'package:flutter_app/services/fl_api_client.dart';
 import 'package:flutter_app/services/model_manager.dart';
@@ -39,8 +40,12 @@ class FederativeHarApp extends StatelessWidget {
 
   /// Uses the Material You (Monet) scheme on Android 12+, otherwise a seed
   /// scheme (Android 10-11 have no dynamic palette).
-  static ThemeData _buildTheme(ColorScheme? dynamicScheme, Brightness brightness) {
-    final scheme = dynamicScheme?.harmonized() ??
+  static ThemeData _buildTheme(
+    ColorScheme? dynamicScheme,
+    Brightness brightness,
+  ) {
+    final scheme =
+        dynamicScheme?.harmonized() ??
         ColorScheme.fromSeed(seedColor: seedColor, brightness: brightness);
     return ThemeData(useMaterial3: true, colorScheme: scheme);
   }
@@ -92,6 +97,7 @@ class _HomeShellState extends State<HomeShell> {
   late final FlApiClient _apiClient;
   late final RoundStatusTracker _roundTracker;
   late final SensorService _sensorService;
+  late final TrainingReportStore _reportStore;
 
   bool _initialized = false;
   String? _initError;
@@ -109,6 +115,7 @@ class _HomeShellState extends State<HomeShell> {
       _bridge = NativeHarBridge();
       _modelManager = ModelManager(bridge: _bridge, logger: _logger);
       _datasetManager = DatasetManager(logger: _logger);
+      _reportStore = TrainingReportStore(logger: _logger);
       _apiClient = FlApiClient(modelManager: _modelManager, logger: _logger);
       _roundTracker = RoundStatusTracker(
         apiClient: _apiClient,
@@ -123,6 +130,7 @@ class _HomeShellState extends State<HomeShell> {
 
       await _modelManager.init();
       await _datasetManager.init();
+      await _reportStore.init();
       _sensorService.start();
 
       if (mounted) {
@@ -163,9 +171,7 @@ class _HomeShellState extends State<HomeShell> {
     }
 
     if (!_initialized) {
-      return const Scaffold(
-        body: Center(child: CircularProgressIndicator()),
-      );
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
 
     final screens = [
@@ -179,6 +185,8 @@ class _HomeShellState extends State<HomeShell> {
       TrainScreen(
         active: _selectedIndex == 1,
         roundTracker: _roundTracker,
+        reportStore: _reportStore,
+        appVersion: widget.appVersion,
         modelManager: _modelManager,
         datasetManager: _datasetManager,
         sensorService: _sensorService,
@@ -192,6 +200,7 @@ class _HomeShellState extends State<HomeShell> {
       ),
       SettingsScreen(
         roundTracker: _roundTracker,
+        reportStore: _reportStore,
         modelManager: _modelManager,
         apiClient: _apiClient,
         logger: _logger,
@@ -201,13 +210,8 @@ class _HomeShellState extends State<HomeShell> {
     ];
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Federative HAR'),
-      ),
-      body: IndexedStack(
-        index: _selectedIndex,
-        children: screens,
-      ),
+      appBar: AppBar(title: const Text('Federative HAR')),
+      body: IndexedStack(index: _selectedIndex, children: screens),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _selectedIndex,
         onDestinationSelected: (idx) => setState(() => _selectedIndex = idx),

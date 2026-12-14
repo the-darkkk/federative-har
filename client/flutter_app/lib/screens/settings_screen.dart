@@ -1,12 +1,14 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import 'package:flutter_app/screens/training_report_actions.dart';
 import 'package:flutter_app/services/app_version.dart';
 import 'package:flutter_app/services/comm_logger.dart';
 import 'package:flutter_app/services/fl_api_client.dart';
 import 'package:flutter_app/services/model_manager.dart';
 import 'package:flutter_app/services/round_status_tracker.dart';
 import 'package:flutter_app/services/theme_controller.dart';
+import 'package:flutter_app/services/training_report.dart';
 
 class SettingsScreen extends StatefulWidget {
   final ModelManager modelManager;
@@ -15,6 +17,7 @@ class SettingsScreen extends StatefulWidget {
   final ThemeController themeController;
   final AppVersion appVersion;
   final RoundStatusTracker roundTracker;
+  final TrainingReportStore reportStore;
 
   const SettingsScreen({
     super.key,
@@ -24,6 +27,7 @@ class SettingsScreen extends StatefulWidget {
     required this.themeController,
     required this.appVersion,
     required this.roundTracker,
+    required this.reportStore,
   });
 
   @override
@@ -226,6 +230,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ],
           ),
           const SizedBox(height: 12),
+          Row(
+            children: [
+              Icon(
+                Icons.analytics_outlined,
+                size: 18,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 8),
+              Text('Last training report', style: theme.textTheme.titleSmall),
+            ],
+          ),
+          const SizedBox(height: 4),
+          TrainingReportActions(store: widget.reportStore),
+          const SizedBox(height: 8),
           Row(
             children: [
               Text(

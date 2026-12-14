@@ -2,7 +2,21 @@
 
 Federated learning for human activity recognition (HAR) on phones. Each device trains a small neural network on its own motion data. Only the weights go to a server, which averages them (FedAvg) into a new global model. The raw sensor data never leaves the device.
 
-The model recognises 6 activities: Downstairs, Upstairs, Walking, Jogging, Sitting and Standing. It works on 2.56 s windows of accelerometer and gyroscope data (6-axis IMU). Each window is reduced to 31 features, which feed an MLP with 31 inputs, 64 hidden units and 6 outputs.
+The model recognises 6 activities: Downstairs, Upstairs, Walking, Jogging, Sitting and Standing. Accelerometer and gyroscope data (6-axis IMU) is sampled at 50 Hz and cut into 2.56 s windows of 128 samples. Each window is reduced to 31 features, which feed an MLP with 31 inputs, 64 hidden units and 6 outputs (`31 -> 64 -> 6`, 2438 weights).
+
+- **Repository:** https://github.com/the-darkkk/federative-har
+- **Prebuilt Android APK (ARM64):** https://github.com/the-darkkk/federative-har/releases
+
+## Project information
+
+| | |
+|---|---|
+| **Author** | Oleksandr Hargas (Гаргас О. Я.) |
+| **Group** | FeI-32 (ФеІ-32) |
+| **Supervisor** | Assistant Patynko A. M. (ас. Патинко А. М.) |
+| **Date** | December 2026 |
+| **Project type** | Cross-platform federated learning system for human activity recognition |
+| **Tech stack** | C (C99), Python 3.10+, FastAPI, SQLite, NumPy, Flutter / Dart (`dart:ffi`) |
 
 ## What's implemented
 
@@ -33,7 +47,17 @@ The model recognises 6 activities: Downstairs, Upstairs, Walking, Jogging, Sitti
   - A cross-platform parity check that replays a phone's training run on the PC and reports the max |Δ| of features, probabilities and weights.
   - Read-only charts of the production database.
 
-## Layout
+## Architecture and components
+
+| Directory | Purpose | Documentation |
+|---|---|---|
+| `core/` | C99 library: features, MLP inference and SGD (`federative_har.c/.h`), `build.py`, tests. README: feature list, C API, weight layout | https://github.com/the-darkkk/federative-har/blob/main/core/README.md |
+| `data/` | `prepare_dataset.py`: MotionSense → `data/processed/*.npz` (31 features per window). README: dataset processing and output files | https://github.com/the-darkkk/federative-har/blob/main/data/README.md |
+| `server/` | FastAPI FedAvg server, SQLite models and telemetry, `pretrain.py`. README: startup behaviour, pretraining, configuration, API | https://github.com/the-darkkk/federative-har/blob/main/server/README.md |
+| `client/dummy/` | Python client that trains on an `.npz` shard | https://github.com/the-darkkk/federative-har/blob/main/client/README.md |
+| `client/flutter_app/` | Android app; `native/CMakeLists.txt` builds `core/` for the APK. README: Android app setup, Wi-Fi connection, live fine-tuning | https://github.com/the-darkkk/federative-har/blob/main/client/README.md |
+| `analytics/` | Benchmark and production charts, phone parity verifier. README: what each chart shows | https://github.com/the-darkkk/federative-har/blob/main/analytics/README.md |
+| `tests/` | pytest suite for the core bindings, server and dummy client | https://github.com/the-darkkk/federative-har/blob/main/server/README.md#5-tests |
 
 ```
 core/        C99 library: features, MLP inference and SGD (federative_har.c/.h), build.py, tests
@@ -44,19 +68,20 @@ client/
   flutter_app/ Android app; native/CMakeLists.txt builds core/ for the APK
 analytics/   benchmark and production charts, phone parity verifier
 tests/       pytest suite for the core bindings, server and dummy client
+docs/        app screenshots
 ```
 
-## Quick start
+## Quick start: build and run from scratch
 
 Requirements:
 
 - Python 3.10+
 - `gcc` (MinGW-w64 on Windows)
-- the Flutter SDK, Android SDK and NDK, for the app only
+- the Flutter SDK, Android SDK and NDK, only if you build the app yourself
 
 All commands run from the repo root.
 
-**1. Install and build the core**
+### 1. Install and build the core
 
 ```bash
 pip install -r requirements.txt
@@ -82,7 +107,9 @@ cmake -S client/flutter_app/native -B build-android -G Ninja \
 cmake --build build-android      # -> build-android/libfederative_har.so
 ```
 
-**2. Prepare the dataset**
+Details: https://github.com/the-darkkk/federative-har/blob/main/core/README.md
+
+### 2. Prepare the dataset
 
 This downloads MotionSense if it's missing and writes `data/processed/`.
 
@@ -90,11 +117,13 @@ This downloads MotionSense if it's missing and writes `data/processed/`.
 python data/prepare_dataset.py
 ```
 
-**3. Start the server: pick a scenario**
+Details: https://github.com/the-darkkk/federative-har/blob/main/data/README.md
+
+### 3. Start the server: pick a scenario
 
 Both scenarios use the same subjects 1–20. Pretraining uses `centralized_train.npz`, and the dummy shards in `iid/` and `non_iid/` are the same windows split between clients. Pick one scenario per experiment. Dummy rounds on top of a pretrained v0 just train on the same data again.
 
-*A. Pretrained baseline (default)*
+**A. Pretrained baseline (default)**
 
 `pretrain.py` trains v0 centrally (about 90% test accuracy) and saves `server/storage/pretrained_v0.bin`, which the server loads as v0. Alternatively, start the server with `AUTO_PRETRAIN=1` and it pretrains on first start if the file is missing. Federated rounds then fine-tune it with new data, typically live recordings from phones (step 4).
 
@@ -103,7 +132,7 @@ python server/pretrain.py
 uvicorn server.main:app --host 0.0.0.0 --port 8000
 ```
 
-*B. Federated training from scratch*
+**B. Federated training from scratch**
 
 Without `pretrained_v0.bin` (and with the default `AUTO_PRETRAIN=0`), v0 starts from random weights and only clients train it. Use this to compare federated training with central pretraining. If you pretrained earlier, delete that file too.
 
@@ -125,16 +154,32 @@ PowerShell users set variables with `$env:NAME = "value"` (for example `$env:AUT
 
 In our runs, accuracy jumps from about 2% (random v0) to about 81% after the first round and then levels off at 82–85%. That's a few points below the 90% from central pretraining, on data that never left the clients. The **History** tab and `GET /api/v1/models/history` show the accuracy of each round.
 
-The API docs are at `http://localhost:8000/docs`. To switch scenarios, reset the server (see below).
+The API docs are at `http://localhost:8000/docs`. To switch scenarios, reset the server (step 6).
 
-**4. Android app: dataset and live training**
+Details: https://github.com/the-darkkk/federative-har/blob/main/server/README.md and https://github.com/the-darkkk/federative-har/blob/main/client/README.md
+
+### 4. Install the Android app
+
+**Option 1: prebuilt APK (recommended).** Download `federative-har-v<version>-arm64.apk` from https://github.com/the-darkkk/federative-har/releases and install it. This needs no Android Studio, Flutter or NDK. Install it either way:
+
+- open the file on the phone (allow installs from unknown sources)
+- or run `adb install -r federative-har-v<version>-arm64.apk` from a PC
+
+**Option 2: build from source.** This needs Flutter, the Android SDK and the NDK. Gradle also compiles the C core.
 
 ```bash
 cd client/flutter_app
 flutter pub get
 flutter build apk --debug --target-platform android-arm64
 adb install -r build/app/outputs/flutter-apk/app-debug.apk
-adb push ../../data/processed/non_iid/client_0.npz /sdcard/Download/
+```
+
+For a release build, use `flutter build apk --release --target-platform android-arm64`. The APK is written to `build/app/outputs/flutter-apk/app-release.apk`.
+
+**Copy a dataset shard to the phone** for dataset mode:
+
+```bash
+adb push data/processed/non_iid/client_0.npz /sdcard/Download/
 ```
 
 In the app, open **Settings**, enter `http://<PC LAN IP>:8000` and tap **Connect & Sync**. Then on **Train**:
@@ -142,7 +187,9 @@ In the app, open **Settings**, enter `http://<PC LAN IP>:8000` and tap **Connect
 - **Dataset mode:** import the `.npz` shard and train on it. The phone acts as one more client, like the dummy ones in scenario B.
 - **Live Sensor mode:** record your own labelled windows. Pick an activity, tap **Record 20 Windows** and do that activity with the phone in your pocket. Record at least 2 activities, then tap **Train & Submit Weights**. The phone fine-tunes the global model on how you move, which is the main use of scenario A.
 
-**5. Export a training report from the phone**
+Details: https://github.com/the-darkkk/federative-har/blob/main/client/README.md
+
+### 5. Export a training report, check parity and run the benchmarks
 
 After a training run, tap **Save Last Training JSON** on **Settings** (or under the run on **Train**), or **Copy JSON**. The save dialog lets you pick the folder, for example Downloads. Then copy the file to the PC and check it against the PC build of the core:
 
@@ -153,13 +200,6 @@ python analytics/run_benchmarks.py     # scans analytics/device_runs/*.json
 
 For dataset-mode runs, the PC finds the same `.npz` by its SHA-256 and replays the training with the same seed and batch order. It then prints the max |Δ| between x86-64 and arm64-v8a for the IMU features, the probabilities and the 2438 weights, with the latencies side by side.
 
-**Run the tests**
-
-```bash
-python -m pytest
-cd client/flutter_app && flutter analyze && flutter test
-```
-
 **Charts and benchmarks**
 
 ```bash
@@ -168,9 +208,18 @@ python analytics/run_benchmarks.py --device-json report.json  # plus a phone rep
 python analytics/analyze_prod_db.py                           # reads server/federative_har.db read-only
 ```
 
-Both write 300 DPI PNGs with Ukrainian labels, plus JSON summaries, to `analytics/output/`. See `analytics/README.md` for what each chart shows.
+Both write 300 DPI PNGs with Ukrainian labels, plus JSON summaries, to `analytics/output/`.
 
-**Reset the server**
+**Run the tests**
+
+```bash
+python -m pytest
+cd client/flutter_app && flutter analyze && flutter test
+```
+
+Details: https://github.com/the-darkkk/federative-har/blob/main/analytics/README.md
+
+### 6. Reset the server
 
 Do this before a new experiment, or after changing the model or the features.
 
@@ -178,15 +227,95 @@ Do this before a new experiment, or after changing the model or the features.
 rm -f server/federative_har.db server/storage/model_v*.bin
 ```
 
-## Documentation
+Details: https://github.com/the-darkkk/federative-har/blob/main/server/README.md#2-resetting-state
 
-| Part | Details |
-|---|---|
-| [`core/README.md`](core/README.md) | Feature list, C API, weight layout |
-| [`data/README.md`](data/README.md) | Dataset processing and output files |
-| [`server/README.md`](server/README.md) | Startup behaviour, pretraining, configuration, API |
-| [`client/README.md`](client/README.md) | Dummy client, Android app setup, Wi-Fi connection, live fine-tuning |
-| [`analytics/README.md`](analytics/README.md) | Benchmark and production charts for the thesis |
+## REST API
+
+All endpoints are under `/api/v1`. Swagger UI is at `http://localhost:8000/docs`. From a phone, use the PC's LAN IP instead of `localhost`.
+
+**`GET /api/v1/model/latest`**: metadata of the current global model. The weights themselves (9752 raw bytes) come from `GET /api/v1/model/latest/weights`.
+
+```bash
+curl http://localhost:8000/api/v1/model/latest
+```
+
+```json
+{
+  "version": 10,
+  "in_dim": 31,
+  "hid_dim": 64,
+  "out_dim": 6,
+  "weights_count": 2438,
+  "sha256": "d45c2e199b62551abc3adde7d7d8ac04a89a7ec7a7d18a61169551913b197d76",
+  "val_accuracy": 0.8662,
+  "avg_local_loss": 0.2299,
+  "participants_count": 3,
+  "total_samples": 5412,
+  "created_at": "2026-12-14T02:58:25.991305"
+}
+```
+
+**`POST /api/v1/model/submit`**: submits a client update as `multipart/form-data`. `weights` must be exactly 9752 bytes: 2438 `float32` values laid out as `[W1, b1, W2, b2]`.
+
+```bash
+curl -X POST http://localhost:8000/api/v1/model/submit \
+  -F client_id=dummy_0 -F base_version=10 -F sample_count=540 \
+  -F local_loss=0.31 -F local_accuracy=0.88 -F platform=dummy_pc \
+  -F input_mode=dataset -F train_time_ms=120 -F weights=@weights.bin
+```
+
+```json
+{
+  "status": "accepted",
+  "message": "Model update accepted",
+  "accepted_clients": 1,
+  "min_clients": 3
+}
+```
+
+Other responses:
+
+- **`200`** with `"status": "duplicate"`: this client already submitted for the current round.
+- **`409`**: `base_version` is stale. The body includes `latest_model` with the current metadata.
+- **`422`**: wrong byte length, or `NaN`/`Inf` values in the weights.
+
+**`GET /api/v1/models/history`**: all model versions, oldest first. Each entry has the same fields as `/model/latest`.
+
+```json
+[
+  { "version": 0, "val_accuracy": 0.0248, "avg_local_loss": 0.0, "participants_count": 0, "total_samples": 0, "...": "..." },
+  { "version": 1, "val_accuracy": 0.7665, "avg_local_loss": 0.5607, "participants_count": 3, "total_samples": 5409, "...": "..." }
+]
+```
+
+The server also has `GET /api/v1/health`, `GET /api/v1/round/status` and `GET /api/v1/telemetry`.
+
+Details: https://github.com/the-darkkk/federative-har/blob/main/server/README.md
+
+## Using the mobile app
+
+1. **Monitor**
+   - **Live Sensor:** recognises the activity live from 50 Hz accelerometer and gyroscope windows, with class probabilities, IMU telemetry and a step counter.
+   - **Dataset (.npz):** plays back windows from an imported shard and compares each prediction with the true label.
+2. **Train**
+   - **Dataset (.npz):** trains on an imported shard.
+   - **Live Sensor:** record at least 2 activities into the replay buffer (20 windows per tap, up to 30 per class), pick the epochs and learning rate, then tap **Train & Submit Weights**.
+   - The **Last Training Run** card shows the results and the JSON export buttons.
+3. **History**: the accuracy and loss chart for each model version, plus one card per version with its clients, samples and SHA-256.
+4. **Settings**:
+   - the server URL and **Connect & Sync**
+   - round status: accepted clients out of the quorum, and the time left
+   - the theme
+   - the communication log, with a copy button
+   - **Save Last Training JSON** / **Copy JSON**
+
+## Screenshots
+
+![Monitor tab: live recognition with class probabilities, IMU telemetry and step counter](docs/screenshot_2.png)
+
+![Train tab: Live Sensor mode with a two-class replay buffer, epochs and learning rate](docs/screenshot_1.png)
+
+![History tab: validation accuracy and average loss across model versions v0–v18](docs/screenshot_0.png)
 
 ## Dataset attribution
 
@@ -196,4 +325,4 @@ This project uses the **MotionSense** dataset by Mohammad Malekzadeh, Richard G.
 
 ## License
 
-MIT, see [LICENSE](LICENSE). MotionSense keeps its own MIT license and copyright.
+MIT, see [LICENSE](https://github.com/the-darkkk/federative-har/blob/main/LICENSE). MotionSense keeps its own MIT license and copyright.

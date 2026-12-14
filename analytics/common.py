@@ -19,6 +19,8 @@ from server import config, core_bridge  # noqa: E402
 DATA_DIR = REPO_ROOT / "data" / "processed"
 OUTPUT_DIR = REPO_ROOT / "analytics" / "output"
 CLASS_NAMES = ["Downstairs", "Upstairs", "Walking", "Jogging", "Sitting", "Standing"]
+# Ukrainian labels for the charts; JSON summaries keep the English names.
+CLASS_NAMES_UA = ["Спуск сходами", "Підйом сходами", "Ходьба", "Біг", "Сидіння", "Стояння"]
 IN_DIM, HID_DIM, OUT_DIM = config.IN_DIM, config.HID_DIM, config.OUT_DIM
 DPI = 300
 
@@ -58,6 +60,20 @@ def confusion_matrix(y_true, y_pred, n=OUT_DIM):
     return cm
 
 
+def classification_metrics(y_true, y_pred):
+    """Accuracy, confusion matrix, per-class precision/recall/F1 and macro-F1."""
+    cm = confusion_matrix(y_true, y_pred)
+    precision, recall, f1 = per_class_prf(cm)
+    return {
+        "accuracy": float(np.mean(y_true == y_pred)),
+        "macro_f1": float(f1.mean()),
+        "confusion_matrix": cm.tolist(),
+        "precision": dict(zip(CLASS_NAMES, precision.tolist())),
+        "recall": dict(zip(CLASS_NAMES, recall.tolist())),
+        "f1": dict(zip(CLASS_NAMES, f1.tolist())),
+    }
+
+
 def per_class_prf(cm):
     tp = np.diag(cm).astype(np.float64)
     precision = np.divide(tp, cm.sum(axis=0), out=np.zeros_like(tp), where=cm.sum(axis=0) > 0)
@@ -87,20 +103,20 @@ def setup_style():
     )
 
 
-def plot_confusion(ax, cm, title):
-    """Row-normalised confusion matrix with percentages in each cell."""
+def plot_confusion(ax, cm, title, fontsize=8):
+    """Row-normalised confusion matrix (recall per row) with percentages in each cell."""
     norm = cm / np.maximum(cm.sum(axis=1, keepdims=True), 1)
     im = ax.imshow(norm, cmap="Blues", vmin=0, vmax=1)
     ax.grid(False)
-    ax.set_xticks(range(OUT_DIM), CLASS_NAMES, rotation=35, ha="right")
-    ax.set_yticks(range(OUT_DIM), CLASS_NAMES)
-    ax.set_xlabel("Predicted")
-    ax.set_ylabel("True")
+    ax.set_xticks(range(OUT_DIM), CLASS_NAMES_UA, rotation=35, ha="right")
+    ax.set_yticks(range(OUT_DIM), CLASS_NAMES_UA)
+    ax.set_xlabel("Передбачений клас")
+    ax.set_ylabel("Істинний клас")
     ax.set_title(title)
     for i in range(OUT_DIM):
         for j in range(OUT_DIM):
             v = norm[i, j]
             if v >= 0.005:
-                ax.text(j, i, f"{100 * v:.1f}%", ha="center", va="center", fontsize=8,
+                ax.text(j, i, f"{100 * v:.1f}%", ha="center", va="center", fontsize=fontsize,
                         color="white" if v > 0.6 else "black")
     return im

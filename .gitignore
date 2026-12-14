@@ -58,3 +58,7 @@ analytics/output/
 
 # Release artifacts (APKs, release notes)
 dist/
+
+# Training reports exported from phones (keep the folder itself)
+analytics/device_runs/*
+!analytics/device_runs/.gitkeep

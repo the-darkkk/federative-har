@@ -26,7 +26,25 @@ The model recognises 6 activities: Downstairs, Upstairs, Walking, Jogging, Sitti
   - playback of `.npz` dataset windows, checked against the true labels
   - on-device training on an imported shard or on your own labelled recordings, then submitting the weights
   - live round status, and a history chart of each model version's accuracy and loss
+  - export of the last training run as JSON (settings, timings, per-class accuracy, weights and parity data)
   - Material You colours with a light/dark theme switch
+- **Analytics (`analytics/`)**
+  - In-memory benchmarks: FedAvg convergence, confusion matrices, a forgetting ablation, and timing and payload size.
+  - A cross-platform parity check that replays a phone's training run on the PC and reports the max |Δ| of features, probabilities and weights.
+  - Read-only charts of the production database.
+
+## Layout
+
+```
+core/        C99 library: features, MLP inference and SGD (federative_har.c/.h), build.py, tests
+data/        prepare_dataset.py: MotionSense -> data/processed/*.npz (31 features per window)
+server/      FastAPI FedAvg server, SQLite models and telemetry, pretrain.py
+client/
+  dummy/       Python client that trains on an .npz shard
+  flutter_app/ Android app; native/CMakeLists.txt builds core/ for the APK
+analytics/   benchmark and production charts, phone parity verifier
+tests/       pytest suite for the core bindings, server and dummy client
+```
 
 ## Quick start
 
@@ -43,6 +61,25 @@ All commands run from the repo root.
 ```bash
 pip install -r requirements.txt
 python core/build.py --test
+```
+
+`core/build.py` compiles for the host it runs on, with `gcc -O3 -std=c99`, into `core/build/`:
+
+| Platform | Command | Output |
+|---|---|---|
+| Windows (MinGW-w64) | `python core/build.py` | `core/build/federative_har.dll` |
+| Linux | `python core/build.py` | `core/build/libfederative_har.so` |
+| Android arm64-v8a | built automatically by `flutter build apk` (Gradle runs `client/flutter_app/native/CMakeLists.txt`) | `lib/arm64-v8a/libfederative_har.so` inside the APK |
+
+To build the Android library on its own, use the SDK's CMake and NDK:
+
+```bash
+SDK=$HOME/Android/Sdk   # Windows: $LOCALAPPDATA/Android/Sdk
+cmake -S client/flutter_app/native -B build-android -G Ninja \
+  -DCMAKE_MAKE_PROGRAM=$SDK/cmake/3.22.1/bin/ninja \
+  -DCMAKE_TOOLCHAIN_FILE=$SDK/ndk/<version>/build/cmake/android.toolchain.cmake \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 -DCMAKE_BUILD_TYPE=Release
+cmake --build build-android      # -> build-android/libfederative_har.so
 ```
 
 **2. Prepare the dataset**
@@ -105,6 +142,17 @@ In the app, open **Settings**, enter `http://<PC LAN IP>:8000` and tap **Connect
 - **Dataset mode:** import the `.npz` shard and train on it. The phone acts as one more client, like the dummy ones in scenario B.
 - **Live Sensor mode:** record your own labelled windows. Pick an activity, tap **Record 20 Windows** and do that activity with the phone in your pocket. Record at least 2 activities, then tap **Train & Submit Weights**. The phone fine-tunes the global model on how you move, which is the main use of scenario A.
 
+**5. Export a training report from the phone**
+
+After a training run, tap **Save Last Training JSON** on **Settings** (or under the run on **Train**), or **Copy JSON**. The save dialog lets you pick the folder, for example Downloads. Then copy the file to the PC and check it against the PC build of the core:
+
+```bash
+adb pull /sdcard/Download/android_training_report_<timestamp>.json analytics/device_runs/
+python analytics/run_benchmarks.py     # scans analytics/device_runs/*.json
+```
+
+For dataset-mode runs, the PC finds the same `.npz` by its SHA-256 and replays the training with the same seed and batch order. It then prints the max |Δ| between x86-64 and arm64-v8a for the IMU features, the probabilities and the 2438 weights, with the latencies side by side.
+
 **Run the tests**
 
 ```bash
@@ -115,11 +163,12 @@ cd client/flutter_app && flutter analyze && flutter test
 **Charts and benchmarks**
 
 ```bash
-python analytics/run_benchmarks.py
-python analytics/analyze_prod_db.py
+python analytics/run_benchmarks.py                            # in memory, about 20 s
+python analytics/run_benchmarks.py --device-json report.json  # plus a phone report
+python analytics/analyze_prod_db.py                           # reads server/federative_har.db read-only
 ```
 
-Both write 300 DPI PNGs to `analytics/output/`; see `analytics/README.md`.
+Both write 300 DPI PNGs with Ukrainian labels, plus JSON summaries, to `analytics/output/`. See `analytics/README.md` for what each chart shows.
 
 **Reset the server**
 

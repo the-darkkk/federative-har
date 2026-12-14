@@ -1,11 +1,15 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:flutter_app/core/native_har_bridge.dart';
+import 'package:flutter_app/screens/training_report_actions.dart';
+import 'package:flutter_app/services/app_version.dart';
 import 'package:flutter_app/services/comm_logger.dart';
 import 'package:flutter_app/services/dataset_manager.dart';
 import 'package:flutter_app/services/fl_api_client.dart';
@@ -13,6 +17,7 @@ import 'package:flutter_app/services/live_replay_buffer.dart';
 import 'package:flutter_app/services/model_manager.dart';
 import 'package:flutter_app/services/round_status_tracker.dart';
 import 'package:flutter_app/services/sensor_service.dart';
+import 'package:flutter_app/services/training_report.dart';
 
 enum _TrainingSource { datasetNpz, liveSensor }
 
@@ -23,6 +28,8 @@ class TrainScreen extends StatefulWidget {
   final FlApiClient apiClient;
   final CommLogger logger;
   final RoundStatusTracker roundTracker;
+  final TrainingReportStore reportStore;
+  final AppVersion appVersion;
 
   /// False while another tab is shown; cancels a pending countdown.
   final bool active;
@@ -35,6 +42,8 @@ class TrainScreen extends StatefulWidget {
     required this.apiClient,
     required this.logger,
     required this.roundTracker,
+    required this.reportStore,
+    this.appVersion = AppVersion.unknown,
     this.active = true,
   });
 
@@ -94,8 +103,16 @@ class _TrainScreenState extends State<TrainScreen> {
   double? _trainTimeMs;
   String? _submitStatus;
 
-  Future<({Float32List flatX, Int32List labels, String inputMode})>
-      _prepareTrainingData() async {
+  Future<
+    ({
+      Float32List flatX,
+      Int32List labels,
+      String inputMode,
+      String datasetName,
+      String datasetSha256,
+    })
+  >
+  _prepareTrainingData() async {
     if (_source == _TrainingSource.liveSensor) {
       final buffer = widget.sensorService.replayBuffer;
       if (!buffer.canTrain) {
@@ -104,11 +121,31 @@ class _TrainScreenState extends State<TrainScreen> {
       final batch = buffer.buildShuffledBatch(
         widget.modelManager.clientId.hashCode ^ widget.modelManager.version,
       );
-      return (flatX: batch.flatX, labels: batch.labels, inputMode: 'sensor');
+      // No file behind live windows: hash the float32 features and int32
+      // labels in training order instead.
+      final digest = sha256.convert([
+        ...batch.flatX.buffer.asUint8List(),
+        ...batch.labels.buffer.asUint8List(),
+      ]);
+      return (
+        flatX: batch.flatX,
+        labels: batch.labels,
+        inputMode: 'sensor',
+        datasetName: 'live_replay_buffer',
+        datasetSha256: digest.toString(),
+      );
     }
 
+    final info = widget.datasetManager.selectedDataset;
     final npz = await widget.datasetManager.loadSelectedDataset();
-    return (flatX: npz.flatX, labels: npz.labels, inputMode: 'dataset');
+    final fileBytes = await File(info!.path).readAsBytes();
+    return (
+      flatX: npz.flatX,
+      labels: npz.labels,
+      inputMode: 'dataset',
+      datasetName: info.name,
+      datasetSha256: sha256.convert(fileBytes).toString(),
+    );
   }
 
   Widget _buildRoundBanner(ThemeData theme) {
@@ -235,10 +272,7 @@ class _TrainScreenState extends State<TrainScreen> {
               ),
             ),
           ),
-          TextButton(
-            onPressed: _cancelCountdown,
-            child: const Text('Cancel'),
-          ),
+          TextButton(onPressed: _cancelCountdown, child: const Text('Cancel')),
         ],
       ),
     );
@@ -341,8 +375,9 @@ class _TrainScreenState extends State<TrainScreen> {
           return Chip(
             visualDensity: VisualDensity.compact,
             materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            backgroundColor:
-                populated ? theme.colorScheme.primaryContainer : null,
+            backgroundColor: populated
+                ? theme.colorScheme.primaryContainer
+                : null,
             side: populated ? BorderSide.none : null,
             label: Text(
               '${HarConstants.classNames[i]}: $count',
@@ -432,10 +467,12 @@ class _TrainScreenState extends State<TrainScreen> {
       final sampleCount = prepared.labels.length;
       final epochs = _epochs;
       final learningRate = _learningRate;
-      final seed = widget.modelManager.clientId.hashCode ^ baseVersion;
+      final seed =
+          (widget.modelManager.clientId.hashCode ^ baseVersion) & 0xFFFFFFFF;
+      final initialWeights = Float32List.fromList(baseWeights);
 
       final params = TrainTaskParams(
-        initialWeights: Float32List.fromList(baseWeights),
+        initialWeights: initialWeights,
         flatX: prepared.flatX,
         labels: prepared.labels,
         numSamples: sampleCount,
@@ -446,6 +483,7 @@ class _TrainScreenState extends State<TrainScreen> {
         batchSize: 32,
         learningRate: learningRate,
         seed: seed,
+        collectDiagnostics: true,
       );
 
       widget.logger.log(
@@ -459,6 +497,24 @@ class _TrainScreenState extends State<TrainScreen> {
         '(pre_acc=${(result.preAcc * 100).toStringAsFixed(1)}%, '
         'post_acc=${(result.postAcc * 100).toStringAsFixed(1)}%, '
         'loss=${result.finalLoss.toStringAsFixed(4)})',
+      );
+
+      await widget.reportStore.record(
+        buildTrainingReport(
+          timestampUtc: DateTime.now().toUtc(),
+          appVersion: widget.appVersion.label,
+          baseModelVersion: baseVersion,
+          inputMode: prepared.inputMode == 'sensor' ? 'live_sensor' : 'dataset',
+          datasetName: prepared.datasetName,
+          datasetSha256: prepared.datasetSha256,
+          numSamples: sampleCount,
+          batchSize: params.batchSize,
+          epochs: epochs,
+          learningRate: learningRate,
+          shuffleSeed: seed,
+          initialWeights: initialWeights,
+          result: result,
+        ),
       );
 
       final status = await widget.apiClient.submitWeights(
@@ -482,9 +538,8 @@ class _TrainScreenState extends State<TrainScreen> {
     } catch (e) {
       widget.logger.log('Training error: $e');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Training failed: $e')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Training failed: $e')));
       }
     } finally {
       if (mounted) {
@@ -510,7 +565,8 @@ class _TrainScreenState extends State<TrainScreen> {
         final replay = widget.sensorService.replayBuffer;
 
         final awaitingRound = widget.modelManager.isAwaitingRound;
-        final canTrain = !_isTraining &&
+        final canTrain =
+            !_isTraining &&
             !awaitingRound &&
             !widget.sensorService.isRecording &&
             _countdown == null &&
@@ -607,7 +663,7 @@ class _TrainScreenState extends State<TrainScreen> {
                           onChanged: _isTraining
                               ? null
                               : (val) =>
-                                  widget.datasetManager.selectDataset(val),
+                                    widget.datasetManager.selectDataset(val),
                         ),
                         const SizedBox(height: 10),
                         Row(
@@ -625,8 +681,9 @@ class _TrainScreenState extends State<TrainScreen> {
                               TextButton.icon(
                                 onPressed: _isTraining
                                     ? null
-                                    : () => widget.datasetManager
-                                        .deleteDataset(selected.name),
+                                    : () => widget.datasetManager.deleteDataset(
+                                        selected.name,
+                                      ),
                                 icon: const Icon(
                                   Icons.delete_outline,
                                   size: 18,
@@ -736,6 +793,8 @@ class _TrainScreenState extends State<TrainScreen> {
                           ),
                         ],
                       ),
+                      const SizedBox(height: 8),
+                      TrainingReportActions(store: widget.reportStore),
                     ],
                   ),
                 ),

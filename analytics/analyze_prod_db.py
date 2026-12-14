@@ -28,6 +28,9 @@ OUT = common.OUTPUT_DIR / "production"
 STORAGE = REPO_ROOT / "server" / "storage"
 PLATFORM_COLORS = {"android": "#2ca02c", "dummy_pc": "#1f77b4"}
 STATUS_COLORS = {"accepted": "#2ca02c", "rejected_stale": "#ff7f0e", "duplicate": "#9467bd"}
+STATUS_UA = {"accepted": "прийнято", "rejected_stale": "відхилено\n(застаріла версія)",
+             "duplicate": "дублікат", "rejected": "відхилено"}
+MODE_UA = {"dataset": "набір даних (.npz)", "sensor": "живі сенсори"}
 
 
 def connect_ro(db_path):
@@ -52,28 +55,28 @@ def chart_progression(models):
     acc = [100 * m["val_accuracy"] if m["val_accuracy"] is not None else np.nan for m in models]
     loss = [m["avg_local_loss"] if m["participants_count"] > 0 else np.nan for m in models]
     fig, ax1 = plt.subplots(figsize=(max(8, 0.55 * len(v) + 3), 5))
-    ax1.plot(v, acc, "-o", color="#1f77b4", lw=1.8, ms=4, label="val_accuracy (%)")
-    ax1.set(xlabel="Model version", ylabel="Test accuracy (%)",
-            title="Production model progression")
+    ax1.plot(v, acc, "-o", color="#1f77b4", lw=1.8, ms=4, label="Точність, val_accuracy (%)")
+    ax1.set(xlabel="Версія моделі", ylabel="Точність на тесті (%)",
+            title="Динаміка версій глобальної моделі (сервер)")
     ax1.set_xticks(v, [f"v{x}" for x in v], rotation=45 if len(v) > 12 else 0, fontsize=8)
     ax2 = ax1.twinx()
     ax2.grid(False)
     ax2.spines["right"].set_visible(True)
-    ax2.plot(v, loss, "--s", color="#d62728", lw=1.4, ms=3.5, label="avg_local_loss")
-    ax2.set_ylabel("Average local loss", color="#d62728")
+    ax2.plot(v, loss, "--s", color="#d62728", lw=1.4, ms=3.5, label="Середні локальні втрати, avg_local_loss")
+    ax2.set_ylabel("Середні локальні втрати", color="#d62728")
     ax2.set_ylim(0, 1.45 * np.nanmax(loss) if np.isfinite(np.nanmax(loss)) else 1)
     # Participants and samples as a fixed row along the top, clear of both lines.
     for m in models:
-        ax1.annotate(f"{m['participants_count']}c\n{m['total_samples']}", (m["version"], 1.0),
+        ax1.annotate(f"{m['participants_count']} кл.\n{m['total_samples']}", (m["version"], 1.0),
                      xycoords=("data", "axes fraction"), xytext=(0, -3), textcoords="offset points",
                      ha="center", va="top", fontsize=6, color="#444444")
     ax1.set_ylim(0, 112)
     ax1.set_yticks(range(0, 101, 20))
     h1, l1 = ax1.get_legend_handles_labels()
     h2, l2 = ax2.get_legend_handles_labels()
-    ax1.legend(h1 + h2, l1 + l2, loc="lower right")
+    ax1.legend(h1 + h2, l1 + l2, loc="upper right", ncol=2, bbox_to_anchor=(1.0, -0.17 if len(v) > 12 else -0.11))
     ax1.text(0.0, -0.2 if len(v) > 12 else -0.14,
-             "Labels: participants (c) and total samples per version.",
+             "Підписи вгорі: кількість клієнтів (кл.) і загальна кількість вікон у кожній версії.",
              transform=ax1.transAxes, fontsize=8, color="#444444")
     fig.tight_layout()
     fig.savefig(OUT / "01_prod_model_progression.png")
@@ -84,7 +87,7 @@ def chart_telemetry(logs):
     fig, axes = plt.subplots(1, 3, figsize=(15, 4.8))
     if not logs:
         for ax in axes:
-            ax.text(0.5, 0.5, "No telemetry yet", ha="center", va="center", transform=ax.transAxes)
+            ax.text(0.5, 0.5, "Телеметрії ще немає", ha="center", va="center", transform=ax.transAxes)
             ax.set_axis_off()
         fig.savefig(OUT / "02_prod_telemetry_breakdown.png")
         plt.close(fig)
@@ -92,10 +95,10 @@ def chart_telemetry(logs):
 
     status = Counter(l["status"] for l in logs)
     names = sorted(status, key=lambda s: -status[s])
-    bars = axes[0].bar(names, [status[n] for n in names],
+    bars = axes[0].bar([STATUS_UA.get(n, n) for n in names], [status[n] for n in names],
                        color=[STATUS_COLORS.get(n, "#7f7f7f") for n in names], width=0.55)
     axes[0].bar_label(bars, padding=2)
-    axes[0].set(title="Submission outcomes", ylabel="Submissions")
+    axes[0].set(title="Результати надсилань", ylabel="Кількість надсилань")
     axes[0].tick_params(axis="x", labelsize=8)
 
     combos = Counter((l["platform"], l["input_mode"]) for l in logs)
@@ -106,13 +109,13 @@ def chart_telemetry(logs):
     mode_colors = {"sensor": "#2ca02c", "dataset": "#1f77b4"}
     for i, m in enumerate(modes):
         vals = [combos.get((p, m), 0) for p in platforms]
-        b = axes[1].bar(x + (i - (len(modes) - 1) / 2) * w, vals, w, label=m,
+        b = axes[1].bar(x + (i - (len(modes) - 1) / 2) * w, vals, w, label=MODE_UA.get(m, m),
                         color=mode_colors.get(m, "#7f7f7f"))
         axes[1].bar_label(b, labels=[str(v) if v else "" for v in vals], padding=2)
     axes[1].set_xticks(x, platforms)
-    axes[1].set(title="Clients by platform and input mode", ylabel="Submissions",
+    axes[1].set(title="Надсилання за платформою та режимом", ylabel="Кількість надсилань",
                 ylim=(0, 1.3 * max(combos.values())))
-    axes[1].legend(title="input_mode")
+    axes[1].legend(title="Режим (input_mode)")
 
     times = defaultdict(list)
     for l in logs:
@@ -125,11 +128,11 @@ def chart_telemetry(logs):
         for i, p in enumerate(tp, start=1):
             axes[2].scatter(i + rng.uniform(-0.12, 0.12, len(times[p])), times[p], s=10, alpha=0.6,
                             color=PLATFORM_COLORS.get(p, "#7f7f7f"), zorder=3)
-            axes[2].annotate(f"median {np.median(times[p]):.1f} ms\nn={len(times[p])}",
+            axes[2].annotate(f"медіана {np.median(times[p]):.1f} мс\nn={len(times[p])}",
                              (i, np.max(times[p])), xytext=(0, 6), textcoords="offset points",
                              ha="center", fontsize=8)
         axes[2].set_ylim(0, 1.25 * max(max(t) for t in times.values()))
-    axes[2].set(title="Local train_time_ms by platform", ylabel="Training time (ms)")
+    axes[2].set(title="Час локального навчання за платформою", ylabel="Час навчання, train_time_ms (мс)")
     fig.tight_layout()
     fig.savefig(OUT / "02_prod_telemetry_breakdown.png")
     plt.close(fig)
@@ -137,7 +140,7 @@ def chart_telemetry(logs):
 
 def chart_latest_confusion(version, cm, acc):
     fig, ax = plt.subplots(figsize=(7, 6))
-    im = common.plot_confusion(ax, cm, f"v{version} on global_test.npz (acc. {100 * acc:.1f}%)")
+    im = common.plot_confusion(ax, cm, f"Модель v{version} на global_test.npz (точність {100 * acc:.1f}%)")
     fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04, format=lambda v, _: f"{100 * v:.0f}%")
     fig.tight_layout()
     fig.savefig(OUT / "03_prod_latest_confusion_matrix.png")
